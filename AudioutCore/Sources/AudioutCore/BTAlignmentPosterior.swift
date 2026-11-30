@@ -118,7 +118,8 @@ struct BTAlignmentPosterior {
         [0, 2, 4, 6, 8, 11, 15, 20, 28, 40, 60, 90, 140, 220, 350, 550, 900]
 
     /// ``Phase/unreachable``: this much belief this close to an end of the
-    /// range, once there are enough answers for it to mean anything.
+    /// range, once there are enough answers for it to mean anything. The rule
+    /// also requires the 95% credible interval to reach that end of the grid.
     static let wingWidthMs = 20
     static let wingMassFraction: Double = 0.2
     static let minAnswersForUnreachable = 8
@@ -440,11 +441,17 @@ struct BTAlignmentPosterior {
         return .asking(candidateMs: nextLevelMs())
     }
 
+    /// Pinned means piled against the end, not converged near it, so the 95%
+    /// interval must reach the end grid point as well as the wing holding the mass.
     private var massIsPinnedInAWing: Bool {
         let wing = Swift.min(Self.wingWidthMs, belief.count)
         let low = belief.prefix(wing).reduce(0, +)
         let high = belief.suffix(wing).reduce(0, +)
-        return low >= Self.wingMassFraction || high >= Self.wingMassFraction
+        let lowPinned = low >= Self.wingMassFraction
+            && quantileMs(0.025) <= Double(gridLowerMs)
+        let highPinned = high >= Self.wingMassFraction
+            && quantileMs(0.975) >= Double(gridLowerMs + belief.count - 1)
+        return lowPinned || highPinned
     }
 
     private var hasStagnated: Bool {

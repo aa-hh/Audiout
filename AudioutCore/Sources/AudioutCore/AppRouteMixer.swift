@@ -179,6 +179,9 @@ public final class AppRouteMixer: @unchecked Sendable {
     /// unbounded; the ready prefix is force-flushed instead.
     private static let maxPendingFrames: Int64 = Int64(outputSampleRate)
 
+    /// Holes up to 50 ms are zero-filled as the whole-system path does, so a lost tap cycle keeps the sample count equal to the pts span; longer gaps end the run.
+    private static let gapFillLimitFrames: Int64 = 2_205
+
     // MARK: Injected dependency
 
     private let makeConverter: @Sendable (TapFormat) -> PCMConverting
@@ -551,8 +554,11 @@ public final class AppRouteMixer: @unchecked Sendable {
             timelines[streamID] = t
             return t
         }()
-        timeline.add(firstFrame: Self.frameIndex(of: pts), stereo: scaled)
-        return timeline.drainReady(
+        let firstFrame = Self.frameIndex(of: pts)
+        let gapTail = timeline.drainBeforeGap(
+            to: firstFrame, streamID: streamID, gapLimitFrames: Self.gapFillLimitFrames)
+        timeline.add(firstFrame: firstFrame, stereo: scaled)
+        return gapTail + timeline.drainReady(
             streamID: streamID,
             holdFrames: Self.holdFrames,
             maxPendingFrames: Self.maxPendingFrames)
@@ -659,7 +665,9 @@ private final class MixTimeline {
     private var acc: [Int32] = []          // interleaved L,R,L,R…  (2 * frames)
     private var hasData = false
     /// True once any frame has been emitted from the CURRENT accumulator run
-    /// (reset when the run fully drains). While true, `startFrame` is a hard
+    /// (reset when the run fully drains through `flush`, and deliberately left
+    /// true after a gap drain, so the next run's head is a floor too — see
+    /// ``drainBeforeGap(to:streamID:gapLimitFrames:)``). While true, `startFrame` is a hard
     /// floor: frames before it have already been sent, so a late member's
     /// pre-`startFrame` contribution must be dropped, never re-inserted — see
     /// ``add(firstFrame:stereo:)``.
@@ -717,6 +725,17 @@ private final class MixTimeline {
             dst += 1
             src += 1
         }
+    }
+
+    /// A buffer starting more than the gap limit past the pending end ends the
+    /// current run: the held tail is emitted as is, with no zero-fill across
+    /// the gap. The next run cannot be extended before its first frame,
+    /// because frames before it may already be sent. Returns zero or one buffer.
+    func drainBeforeGap(to firstFrame: Int64, streamID: Int, gapLimitFrames: Int64) -> [AppRouteMixer.MixedBuffer] {
+        guard hasData, frameCount > 0, firstFrame - endFrame > gapLimitFrames else { return [] }
+        let tail = emit(streamID: streamID, frames: frameCount)
+        hasEmitted = true
+        return [tail]
     }
 
     /// Emit the prefix that is now final: everything older than `holdFrames`

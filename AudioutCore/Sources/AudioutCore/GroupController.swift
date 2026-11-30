@@ -408,10 +408,22 @@ public final class GroupController {
     /// plain array access instead of a hop onto the backend's state queue —
     /// which on `NativeBackend` is a `sync` the main thread would wait on.
     public func updateDevices(_ devices: [Device]) {
+        let previous = pushedDevices
         pushedDevices = devices
         // The Mac's hardware mute flag overwrites any mute intent held here.
         if let local = devices.first(where: \.isLocalDevice) {
             memberState[local.id] = MemberState(explicitMute: local.isMuted, priorVolume: nil)
+        }
+        // The backend's connect seed sets a real volume on a fresh session, which
+        // overwrites a silence written before the speaker connected.
+        if let previous {
+            for device in devices
+            where !device.isLocalDevice
+                && device.connectionState == .connected
+                && previous.first(where: { $0.id == device.id })?.connectionState != .connected
+                && memberState[device.id]?.explicitMute == true {
+                backend.setVolume(0, for: device.id)
+            }
         }
     }
 

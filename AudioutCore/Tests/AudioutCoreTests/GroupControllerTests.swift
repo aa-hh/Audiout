@@ -1479,6 +1479,45 @@ import Testing
         #expect(volume("sonos-move", in: backend) == 70, "unmute restores the original level, not 0")
     }
 
+    // Turns red if `updateDevices` stops re-sending volume 0 to a muted speaker on the push where it reaches `.connected`.
+    @Test func masterMuteHoldsForAMemberThatConnectsAfterTheMute() async throws {
+        let (controller, backend) = try await makeRecordingController()
+        var connecting = [Device].demoFleet
+        for index in connecting.indices {
+            if connecting[index].id == "sonos-move" {
+                connecting[index].connectionState = .connected
+            } else if connecting[index].id == "office" {
+                connecting[index].volume = 70
+                connecting[index].connectionState = .connecting
+            }
+        }
+        controller.updateDevices(connecting)
+        _ = controller.setDeviceSelected("sonos-move", true)
+        _ = controller.setDeviceSelected("office", true)
+
+        controller.setMainOutMuted(true)
+        #expect(controller.isMuted("office"))
+        backend.reset()
+
+        var connected = connecting
+        for index in connected.indices where connected[index].id == "office" {
+            connected[index].connectionState = .connected
+            connected[index].volume = 35
+        }
+        controller.updateDevices(connected)
+        #expect(backend.volumeWrites.map(\.id) == ["office"])
+        #expect(backend.volumeWrites.map(\.volume) == [0])
+        #expect(controller.isMuted("office"))
+        #expect(controller.isMainOutMuted)
+
+        controller.updateDevices(connected)
+        #expect(backend.volumeWrites.count == 1, "only the connect edge re-sends silence")
+
+        controller.setMainOutMuted(false)
+        #expect(backend.volumeWrites.last { $0.id == "office" }?.volume == 70,
+                "unmute restores the volume stashed before the mute")
+    }
+
     // Turns red if `clearMuteBookkeeping` drops or unmutes the Mac's entry, or if the Mac's mute goes back to `setVolume(0)`.
     @Test func switchingMainOutAwayAndBackRestoresAMutedMacInsteadOfLeavingItAtZero() async throws {
         let (controller, backend) = try await makeController()

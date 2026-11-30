@@ -64,7 +64,8 @@ public struct PassiveDriftSampler: Sendable {
         /// against: the baselines absorbed the shift and nothing is corrected.
         case rebaselined(shiftMs: Double)
         /// One peak inside more than one Bluetooth baseline's window and no
-        /// other peak inside any of theirs: those speakers arrived TOGETHER.
+        /// other peak inside any of theirs, and within ``mergedWithinMs`` of
+        /// each of those baselines: those speakers arrived TOGETHER.
         /// The baselines took that arrival as the sync point; nothing is
         /// corrected.
         case merged(deviceUIDs: [String], delayMs: Double)
@@ -85,6 +86,12 @@ public struct PassiveDriftSampler: Sendable {
     /// independent jumps. Well under the 10 ms the policy already calls
     /// inaudible, so a real single-speaker jump can never hide inside it.
     public static let sameShiftWithinMs = 5.0
+    /// How far the sole peak may sit from a baseline and still count as that
+    /// speaker arriving merged. It covers a model left tens of ms off by a
+    /// by-ear trim; beyond it the speaker was more likely not heard at all.
+    /// razor: one fixed value for every Mac. The upgrade path is a value
+    /// tuned from the field log.
+    public static let mergedWithinMs = 50.0
 
     public private(set) var baselines: [Baseline]
     public private(set) var consecutiveUnusableWindows = 0
@@ -296,14 +303,18 @@ public struct PassiveDriftSampler: Sendable {
     }
 
     /// The peak that is the ONLY one inside the search window of more than one
-    /// Bluetooth baseline, with the baselines it is that for.
+    /// Bluetooth baseline, with the baselines it is that for. The peak must
+    /// also lie within ``mergedWithinMs`` of each of those baselines.
     private func mergedArrival(peaks: [DriftPeak]) -> (baselineIndices: [Int], delayMs: Double)? {
         var solePeak: [Int: Int] = [:]   // baseline index → the one peak in its window
         for (b, baseline) in baselines.enumerated() where !baseline.isAnchor {
             let inside = peaks.indices.filter {
                 abs(peaks[$0].delayMs - baseline.expectedDelayMs) <= searchHalfWidthMs
             }
-            if inside.count == 1 { solePeak[b] = inside[0] }
+            if inside.count == 1,
+               abs(peaks[inside[0]].delayMs - baseline.expectedDelayMs) <= Self.mergedWithinMs {
+                solePeak[b] = inside[0]
+            }
         }
         let claimants = Dictionary(grouping: solePeak.keys) { solePeak[$0]! }
         guard let (peak, indices) = claimants.first(where: { $0.value.count > 1 }) else { return nil }

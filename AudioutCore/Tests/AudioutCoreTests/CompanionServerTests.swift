@@ -1031,6 +1031,38 @@ import AudioutProtocol
                 "abandonment never fired once the last awaiting connection for the phone died")
     }
 
+    /// Turns red if `stopLocked` drops awaiting-approval connections without calling `noteApprovalAbandoned`, or reports the same phone once per connection.
+    @Test func stopReportsAbandonmentOncePerAwaitingPhone() async throws {
+        let hub = try await makeHub()
+        defer { hub.cancel() }
+        let server = makeServer()
+        defer { server.stop() }
+        server.broadcast(makeSnapshot())
+        server.onApprovalRequest = { _, _, _, decide in decide(.pending) }
+        let abandoned = LockedBox<[String]>([])
+        server.onApprovalAbandoned = { clientID in abandoned.withLock { $0.append(clientID) } }
+        let secondKey = try P256.Signing.PrivateKey(rawRepresentation: Data(repeating: 0x22, count: 32))
+        let secondID = CompanionPairing.clientID(forPublicKey: secondKey.publicKey.rawRepresentation)
+
+        let (clientA, logA) = try await connectClient(via: hub, to: server)
+        defer { clientA.cancel() }
+        try await sendAuthenticatedHello(over: clientA, log: logA)
+        let (clientB, logB) = try await connectClient(via: hub, to: server)
+        defer { clientB.cancel() }
+        try await sendAuthenticatedHello(over: clientB, log: logB)
+        let (clientC, logC) = try await connectClient(via: hub, to: server)
+        defer { clientC.cancel() }
+        try await sendAuthenticatedHello(over: clientC, log: logC, key: secondKey)
+
+        try #require(await waitUntil { server.test_awaitingCount() == 3 },
+                     "the three connections never reached the awaiting pool")
+        server.stop(reason: CompanionGoodbyeReason.disabled)
+
+        #expect(server.test_awaitingCount() == 0)
+        #expect(abandoned.value.sorted() == [Self.testClientID, secondID].sorted(),
+                "stop must report each awaiting phone exactly once")
+    }
+
     /// Turns red if the server stops checking `clientKey`'s length before
     /// trusting it: 63 bytes can be no raw P-256 point, so the refusal is
     /// `invalidClientKey` whatever CryptoKit would make of the bytes.

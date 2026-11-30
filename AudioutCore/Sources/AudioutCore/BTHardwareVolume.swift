@@ -16,7 +16,7 @@ public final class BTHardwareVolume: @unchecked Sendable {
 
     /// A write we made and expect to hear back. `scalar` is what we handed the
     /// HAL, not what it stored — see ``isEcho(lastWrite:now:readBack:)``.
-    struct PendingWrite {
+    struct PendingWrite: Equatable {
         let scalar: Float
         let at: Date
     }
@@ -40,6 +40,37 @@ public final class BTHardwareVolume: @unchecked Sendable {
         return abs(readBack - lastWrite.scalar) <= echoTolerance
     }
 
+    /// The writes of one device still inside the echo window, oldest first.
+    /// Every write in the window is kept because a listener event for an
+    /// earlier write can arrive after a newer write is recorded. A match drops
+    /// the older writes because the device has moved past them, so a later
+    /// readback at one of those levels is the speaker's own buttons. The matched
+    /// entry is kept because the HAL may notify more than once per write.
+    struct EchoLedger {
+        private(set) var writes: [PendingWrite] = []
+
+        mutating func record(_ write: PendingWrite) {
+            writes.removeAll { entry in
+                write.at < entry.at
+                    || write.at.timeIntervalSince(entry.at) > BTHardwareVolume.echoWindow
+            }
+            writes.append(write)
+        }
+
+        mutating func discard(_ write: PendingWrite) {
+            guard let index = writes.lastIndex(of: write) else { return }
+            writes.remove(at: index)
+        }
+
+        mutating func consumeEcho(now: Date, readBack: Float) -> Bool {
+            guard let index = writes.firstIndex(where: {
+                BTHardwareVolume.isEcho(lastWrite: $0, now: now, readBack: readBack)
+            }) else { return false }
+            writes.removeFirst(index)
+            return true
+        }
+    }
+
     // MARK: State
 
     private struct Watch {
@@ -51,7 +82,7 @@ public final class BTHardwareVolume: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.audiout.bt-hardware-volume")
 
     private let lock = NSLock()
-    private var lastWrites: [String: PendingWrite] = [:]
+    private var echoLedgers: [String: EchoLedger] = [:]
     private var watches: [String: Watch] = [:]
 
     public init() {}
@@ -104,15 +135,20 @@ public final class BTHardwareVolume: @unchecked Sendable {
         let scalar = SystemOutputVolume.scalar(fromVolumeInt: clamped)
         // Recorded before the write: the notification it provokes can land on
         // `queue` the instant the HAL sees it.
+        let record = PendingWrite(scalar: scalar, at: Date())
         lock.lock()
-        lastWrites[uid] = PendingWrite(scalar: scalar, at: Date())
+        var ledger = echoLedgers[uid] ?? EchoLedger()
+        ledger.record(record)
+        echoLedgers[uid] = ledger
         lock.unlock()
         let wrote = SystemOutputVolume.writeVolume(clamped, to: deviceID)
         if !wrote {
             // Nothing reached the hardware, so nothing will echo; a stale record
             // would swallow a real change that happens to land on this value.
             lock.lock()
-            lastWrites[uid] = nil
+            var ledger = echoLedgers[uid] ?? EchoLedger()
+            ledger.discard(record)
+            echoLedgers[uid] = ledger
             lock.unlock()
         }
         return wrote
@@ -132,10 +168,15 @@ public final class BTHardwareVolume: @unchecked Sendable {
 
         let block: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
             guard let self, let scalar = Self.readScalar(deviceID) else { return }
+            let now = Date()
             self.lock.lock()
-            let pending = self.lastWrites[uid]
+            var isOwnEcho = false
+            if var ledger = self.echoLedgers[uid] {
+                isOwnEcho = ledger.consumeEcho(now: now, readBack: scalar)
+                self.echoLedgers[uid] = ledger
+            }
             self.lock.unlock()
-            guard !Self.isEcho(lastWrite: pending, now: Date(), readBack: scalar) else { return }
+            guard !isOwnEcho else { return }
             onChange(SystemOutputVolume.volumeInt(fromScalar: scalar))
         }
 
@@ -160,7 +201,7 @@ public final class BTHardwareVolume: @unchecked Sendable {
     public func unwatch(uid: String) {
         lock.lock()
         let watch = watches.removeValue(forKey: uid)
-        lastWrites[uid] = nil
+        echoLedgers[uid] = nil
         lock.unlock()
         guard let watch else { return }
         remove(watch)
@@ -171,7 +212,7 @@ public final class BTHardwareVolume: @unchecked Sendable {
         lock.lock()
         let all = watches.values
         watches = [:]
-        lastWrites = [:]
+        echoLedgers = [:]
         lock.unlock()
         for watch in all { remove(watch) }
     }

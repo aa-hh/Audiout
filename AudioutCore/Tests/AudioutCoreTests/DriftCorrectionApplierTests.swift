@@ -306,6 +306,96 @@ import Testing
         #expect(last.persist, "the value that ends the move is the one stored")
     }
 
+    // Turns red if `stepSlews` stops telling the policy a slew has landed (the
+    // `policy.slewLanded` call is removed), so a gap that interrupts another
+    // speaker's slew applies the finished speaker's whole correction again.
+    @Test func aGapDoesNotLandAFinishedSlewASecondTime() {
+        let room = Room([
+            "bt-a": .init(measuredLatencyMs: 100, trueLatencyMs: 112),
+            "bt-b": .init(measuredLatencyMs: 100, trueLatencyMs: 140),
+        ])
+        // Silence is asked once for the decision, once per inline step (two
+        // here) and once per manual step: 1 + 2 + 11 = 14 calls of music, and
+        // the 15th call is the gap.
+        let silent = Silence(silentFromCall: 15)
+        let slew = DriftCorrectionApplierSinkTests.RenderLoopSlewClock()
+        let applier = DriftCorrectionApplier(
+            isBluetooth: { _ in true },
+            currentLatencyMs: { room.measuredLatencyMs($0) },
+            writeLatencyMs: { ms, uid, persist in room.write(ms, uid, persist) },
+            markCalibrationStale: { room.recordStale($0) },
+            programIsSilent: { silent.ask() },
+            scheduleVerify: { _ in },
+            verifyClock: ManualDelayClock().clock,
+            slewClock: slew.clock)
+
+        applier.handle([
+            observation("bt-a", room.observedErrorMs("bt-a")),
+            observation("bt-b", room.observedErrorMs("bt-b")),
+        ])
+        slew.waitForFirstStep(of: applier)
+        for _ in 0..<11 { slew.step() }
+        #expect(room.measuredLatencyMs("bt-a") == 112)
+        #expect(room.measuredLatencyMs("bt-b") == 112)
+        #expect(room.staleMarks == ["bt-a"])
+
+        slew.step()
+        #expect(room.measuredLatencyMs("bt-b") == 140)
+        #expect(room.measuredLatencyMs("bt-a") == 112)
+        #expect(room.staleMarks == ["bt-a", "bt-b"])
+        #expect(room.allWrites.filter { $0.uid == "bt-a" && $0.persist }.count == 1)
+    }
+
+    // Turns red if slewLanded flips an outstanding entry whose correction is not the slew that finished, so a re-correction started in the same window is dropped at the next gap.
+    @Test func aFinishedOldSlewDoesNotMarkTheNewCorrectionLanded() {
+        let room = Room([
+            "bt-a": .init(measuredLatencyMs: 100, trueLatencyMs: 112),
+            "bt-b": .init(measuredLatencyMs: 100, trueLatencyMs: 120),
+        ])
+        // Calls of music: 1 decision + 1 inline step + 10 manual steps for the
+        // first window, then 1 decision + 2 inline steps + 3 manual steps for
+        // the second: 18 calls, and the 19th call is the gap.
+        let silent = Silence(silentFromCall: 19)
+        let slew = DriftCorrectionApplierSinkTests.RenderLoopSlewClock()
+        let applier = DriftCorrectionApplier(
+            isBluetooth: { _ in true },
+            currentLatencyMs: { room.measuredLatencyMs($0) },
+            writeLatencyMs: { ms, uid, persist in room.write(ms, uid, persist) },
+            markCalibrationStale: { room.recordStale($0) },
+            programIsSilent: { silent.ask() },
+            scheduleVerify: { _ in },
+            verifyClock: ManualDelayClock().clock,
+            slewClock: slew.clock)
+
+        applier.handle([observation("bt-a", room.observedErrorMs("bt-a"))])
+        slew.waitForFirstStep(of: applier)
+        for _ in 0..<10 { slew.step() }
+        #expect(room.measuredLatencyMs("bt-a") == 111, "1 ms of the +12 slew is left")
+        #expect(room.staleMarks.isEmpty)
+
+        // bt-a drifts again, so this window re-corrects it by +15 while bt-b
+        // asks for +20. bt-b's inline step lands bt-a's OLD slew before bt-a's
+        // new one has started.
+        room.drift("bt-a", byMs: 14)
+        applier.handle([
+            observation("bt-b", room.observedErrorMs("bt-b")),
+            observation("bt-a", room.observedErrorMs("bt-a")),
+        ])
+        slew.waitForFirstStep(of: applier)
+        for _ in 0..<3 { slew.step() }
+        #expect(room.measuredLatencyMs("bt-a") == 116, "4 ms of the new +15 slew are in")
+        #expect(room.measuredLatencyMs("bt-b") == 105)
+        #expect(room.staleMarks == ["bt-a"])
+
+        slew.step()
+        #expect(room.measuredLatencyMs("bt-a") == 127, "the gap lands the new slew's remaining 11 ms")
+        #expect(room.measuredLatencyMs("bt-b") == 120)
+        let lastWrite = room.allWrites.last { $0.uid == "bt-a" }
+        #expect(lastWrite?.ms == 127)
+        #expect(lastWrite?.persist == true)
+        #expect(room.staleMarks == ["bt-a", "bt-a", "bt-b"])
+    }
+
     // MARK: - Verify
 
     // Turns red if a guessed attribution goes unchecked. The applier used to

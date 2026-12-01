@@ -1184,17 +1184,35 @@ public actor AirPlayEngine {
     /// `applyHeldUpgrade`). Without this it stays on AirPlay 1 until someone
     /// re-selects it, and a Sonos plays nothing over AirPlay 1.
     private func restartOnHeldUpgrade(_ id: OutputID) async {
+        // Looked at first without the gate, so a feed for a speaker with
+        // nothing held never waits behind an op in flight.
+        guard await streamWithHeldUpgrade(id) != nil else { return }
+
+        await acquireOp(id)
+        defer { releaseOp(id) }
+
+        // Decided under the gate: an op that ran while this waited (a stop,
+        // another restart, a move to another stream) changes the answer.
+        guard let streamId = await streamWithHeldUpgrade(id) else { return }
+        do {
+            try await unbind(id, serialize: false)
+            _ = try await bind(id, streamId: streamId, serialize: false)
+        } catch {
+            // The state stream reports a failed stop or start to the host.
+        }
+    }
+
+    /// The stream `id`'s live session is on while the registry holds a
+    /// preferred listing for it; nil when nothing is held or no session is live.
+    private func streamWithHeldUpgrade(_ id: OutputID) async -> UInt32? {
         let read: () -> UInt32? = {
             guard let device = outputs_device_get(id.rawValue),
                   device.pointee.held_upgrade != nil, device.pointee.session != nil else { return nil }
             return device.pointee.stream_id
         }
-        let streamId: UInt32?
-        if issueOverride != nil { streamId = read() }
-        else if let t = engineThreadHolder.current { streamId = (try? await t.run(read)) ?? nil }
-        else { streamId = nil }
-        guard let streamId else { return }
-        try? await rebindOutput(id, toStreamId: streamId)
+        if issueOverride != nil { return read() }
+        if let t = engineThreadHolder.current { return (try? await t.run(read)) ?? nil }
+        return nil
     }
 
     /// Set the C device's `stream_id` field (T2, per-app multi-stream routing).

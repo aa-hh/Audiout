@@ -1209,12 +1209,20 @@ public actor AirPlayEngine {
             // Leave it alone if the host asked for a stop while this one ran,
             // or if a session is still attached: a start that timed out leaves
             // one while the device reads stopped, and the stop above did nothing.
-            guard !hostStopped.contains(id), await streamWithHeldUpgrade(id) == nil else { return }
+            guard !hostStopped.contains(id), !(await hasSession(id)) else { return }
             _ = try await bind(id, streamId: streamId, serialize: false)
         } catch {
             // A failed stop or start reaches the host on the state stream. One
             // that timed out does not, unless the sender's late result arrives.
         }
+    }
+
+    /// Whether the C device for `id` has a session attached.
+    private func hasSession(_ id: OutputID) async -> Bool {
+        let read: () -> Bool = { outputs_device_get(id.rawValue)?.pointee.session != nil }
+        if issueOverride != nil { return read() }
+        if let t = engineThreadHolder.current { return (try? await t.run(read)) ?? false }
+        return false
     }
 
     /// The stream `id`'s live session is on while the registry holds a

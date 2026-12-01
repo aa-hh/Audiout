@@ -5392,8 +5392,9 @@ public final class NativeBackend: OutputBackend, LatencyConfigurable, MeteringCo
                 // will chase `desiredOn` when its current op settles — nothing to do.
                 // `nil` (a device discovered after the last `setOutputSet`, including a
                 // per-app-only target) carries no whole-system intent and takes this
-                // branch too; a per-app session is never in `added`, so the branch is a
-                // no-op for it.
+                // branch too; a per-app session is never in `added`, so nothing is
+                // re-kicked for it, and a speaker an app is bound to is set to
+                // connected here.
                 if self.desiredOn[id] != true {
                     let out = self.outputIDs[id]
                     if let out, !self.converging.contains(id), self.added.contains(id) {

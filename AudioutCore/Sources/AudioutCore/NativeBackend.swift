@@ -5400,6 +5400,12 @@ public final class NativeBackend: OutputBackend, LatencyConfigurable, MeteringCo
                         self.converging.insert(id)
                         return (id, out)
                     }
+                    // A speaker only an app is routed to, restarted by the
+                    // engine itself: its `.stopped` set the row to off, and no
+                    // bind path runs to say it is connected again.
+                    if self.streamBindings[id] != nil {
+                        self.setPerAppConnectionStateLocked(.connected, for: id)
+                    }
                     return nil
                 }
                 let wasAdded = self.added.contains(id)

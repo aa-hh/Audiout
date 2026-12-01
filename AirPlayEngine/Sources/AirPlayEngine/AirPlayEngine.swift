@@ -1206,11 +1206,14 @@ public actor AirPlayEngine {
         guard !hostStopped.contains(id), let streamId = await streamWithHeldUpgrade(id) else { return }
         do {
             try await unbind(id, serialize: false)
-            // A stop the host asked for while this one ran: leave it stopped.
-            guard !hostStopped.contains(id) else { return }
+            // Leave it alone if the host asked for a stop while this one ran,
+            // or if a session is still attached: a start that timed out leaves
+            // one while the device reads stopped, and the stop above did nothing.
+            guard !hostStopped.contains(id), await streamWithHeldUpgrade(id) == nil else { return }
             _ = try await bind(id, streamId: streamId, serialize: false)
         } catch {
-            // The state stream reports a failed stop or start to the host.
+            // A failed stop or start reaches the host on the state stream. One
+            // that timed out does not, unless the sender's late result arrives.
         }
     }
 

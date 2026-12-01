@@ -830,6 +830,46 @@ extension SerializedEngineState {
             #expect(await engine.boundStreamId(for: id) == nil)
         }
 
+        /// The defect this turns red: a listing held for a speaker whose earlier
+        /// start timed out started a second session on top of the one still
+        /// attached.
+        @Test func heldListingOnASpeakerWithALeftoverSessionStartsNothing() async throws {
+            let id = OutputID(rawValue: 0xAABBCC000009)
+            let ap1 = UnsafeMutablePointer<output_device>.allocate(capacity: 1)
+            ap1.initialize(to: output_device())
+            ap1.pointee.id = id.rawValue
+            ap1.pointee.type = OUTPUT_TYPE_RAOP
+            let canonical = outputs_device_add(ap1, false)!
+            canonical.pointee.advertised = 1
+            canonical.pointee.state = OUTPUT_STATE_STOPPED
+            // Real memory: a wrongly issued start would time out, and the
+            // timeout cleanup writes the callback id into a non-nil session.
+            let session = UnsafeMutableRawPointer.allocate(byteCount: 4096, alignment: 16)
+            session.initializeMemory(as: UInt8.self, repeating: 0, count: 4096)
+            defer {
+                outputs_device_get(id.rawValue)?.pointee.session = nil
+                session.deallocate()
+            }
+            canonical.pointee.session = session
+
+            let ap2 = UnsafeMutablePointer<output_device>.allocate(capacity: 1)
+            ap2.initialize(to: output_device())
+            ap2.pointee.id = id.rawValue
+            ap2.pointee.type = OUTPUT_TYPE_AIRPLAY
+            #expect(outputs_device_add(ap2, false)?.pointee.held_upgrade != nil)
+
+            let count = IssueCount()
+            let engine = AirPlayEngine()
+            await engine.enterHeadlessTestMode(issue: { _, _ in count.value += 1; return 1 })
+            await engine.registerKnownOutputForTest(id)
+
+            #expect(try await engine.updateDiscovery(descriptor(deviceid: "AA:BB:CC:00:00:09", kind: .airplay)) == id)
+            #expect(count.value == 0, "nothing may be started on a speaker that still has a session")
+            let device = outputs_device_get(id.rawValue)
+            #expect(device?.pointee.type == OUTPUT_TYPE_RAOP)
+            #expect(device?.pointee.held_upgrade != nil)
+        }
+
         /// Two overlapping binds on one output: the first holds the per-output
         /// gate while its session is being created, so the second must wait at
         /// the gate BEFORE it reads the idempotency state or writes

@@ -1279,6 +1279,12 @@ public final class NativeBackend: OutputBackend, LatencyConfigurable, MeteringCo
     /// pushed.
     var userConnectSeed: Set<String> = []
 
+    /// Ids the user turned off whose engine stop a converge pass has not issued
+    /// yet. The engine can hold, or be starting, a session `added` does not show
+    /// (its own AirPlay 2 restart reports `.stopped` first), so a deselect always
+    /// reaches the engine once. On `stateQueue`.
+    var deselectStopOwed: Set<String> = []
+
     private var stateStreamTask: Task<Void, Never>?
 
     /// Drains the engine's remote-control stream (speaker transport keys). Same
@@ -3556,7 +3562,7 @@ public final class NativeBackend: OutputBackend, LatencyConfigurable, MeteringCo
 
         while true {
             // Snapshot the current op to issue from the coalesced target.
-            let step: (want: Bool, descriptor: DeviceDescriptor?)? = stateQueue.sync {
+            let step: (want: Bool, descriptor: DeviceDescriptor?, owedStop: Bool)? = stateQueue.sync {
                 // D6 (adversarial review): a converge already in flight when a
                 // sleep/handoff release fires must not complete and silently
                 // re-insert into `added` — re-holding the ports (or streaming into
@@ -3566,10 +3572,30 @@ public final class NativeBackend: OutputBackend, LatencyConfigurable, MeteringCo
                 guard !self.suspended else { return nil }
                 guard !self.failedGate.contains(id), let want = self.desiredOn[id] else { return nil }
                 let isOn = self.added.contains(id)
+                if !want {
+                    if isOn {
+                        // The ordinary off path below issues the stop.
+                        self.deselectStopOwed.remove(id)
+                    } else if self.deselectStopOwed.remove(id) != nil, self.streamBindings[id] == nil {
+                        // Not in `added`, but the engine may still hold or be
+                        // starting a session (its own restart reported `.stopped`
+                        // first). A speaker an app is routed to keeps its session.
+                        return (false, nil, true)
+                    }
+                }
                 guard want != isOn else { return nil } // already at target
-                return (want, want ? self.lastDescriptors[id] : nil)
+                return (want, want ? self.lastDescriptors[id] : nil, false)
             }
             guard let step else { return } // converged (or parked)
+
+            if step.owedStop {
+                // Only the stop: the speaker is not in `added`, so the off arm's
+                // bookkeeping and its failure handling (marking it unavailable)
+                // do not apply. Loop again so a re-tick meanwhile is read fresh.
+                try? await engine.removeOutput(outputID)
+                Telemetry.log(.airplay, "deselect_engine_stop", ["device": id])
+                continue
+            }
 
             if step.want {
                 do {

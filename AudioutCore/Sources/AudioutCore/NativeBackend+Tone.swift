@@ -435,6 +435,9 @@ extension NativeBackend {
                 // follows suit and a deselect genuinely ENDS a failure episode.
                 if previous != wantOn {
                     self.setConnectionState(wantOn ? .connecting : .off, for: id)
+                    // Only a real on-to-off edge owes a stop: `previous` is nil
+                    // for a speaker never desired, and nil-to-off is no deselect.
+                    if wantOn { self.deselectStopOwed.remove(id) } else if previous == true { self.deselectStopOwed.insert(id) }
                 }
                 // Kick iff the desired state changed AND no loop is already
                 // running for this id (a running loop re-reads `desiredOn` when
@@ -460,6 +463,7 @@ extension NativeBackend {
             // stale target so a re-appearance starts clean.
             for id in Array(self.desiredOn.keys) where self.known[id] == nil {
                 self.desiredOn[id] = nil
+                self.deselectStopOwed.remove(id)
             }
 
             // Selection is the ONLY thing that moves the capture gate, so this is

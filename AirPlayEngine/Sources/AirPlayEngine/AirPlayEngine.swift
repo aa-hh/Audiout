@@ -668,6 +668,8 @@ public actor AirPlayEngine {
     /// vendored sender's own discovery callback (seam-map §4), which parses the
     /// TXT `deviceid`/`features`, applies the AP2 gate + reconnect heuristic, and
     /// registers the device. Call again with the same descriptor to update it.
+    /// A listing that the registry held for a speaker playing over AirPlay 1
+    /// restarts that speaker on AirPlay 2.
     ///
     /// Returns the ``OutputID`` the device was registered under. Throws
     /// `invalidDescriptor` if the descriptor lacks a valid `deviceid`.
@@ -680,6 +682,7 @@ public actor AirPlayEngine {
             try await t.run { [self] in feedDescriptor(descriptor, appearing: true) }
         }
         if knownOutputs[id] == nil { knownOutputs[id] = .stopped }
+        await restartOnHeldUpgrade(id)
         return id
     }
 
@@ -1173,6 +1176,25 @@ public actor AirPlayEngine {
         let apply: () -> Void = { _ = outputs_device_apply_held_upgrade(id.rawValue) }
         if issueOverride != nil { apply() }
         else if let t = engineThreadHolder.current { try? await t.run(apply) }
+    }
+
+    /// A speaker playing over AirPlay 1 whose AirPlay 2 listing has now
+    /// arrived (held by shims/outputs.c) is stopped and started again on the
+    /// same stream; the start swaps the listing in (`bind` runs
+    /// `applyHeldUpgrade`). Without this it stays on AirPlay 1 until someone
+    /// re-selects it, and a Sonos plays nothing over AirPlay 1.
+    private func restartOnHeldUpgrade(_ id: OutputID) async {
+        let read: () -> UInt32? = {
+            guard let device = outputs_device_get(id.rawValue),
+                  device.pointee.held_upgrade != nil, device.pointee.session != nil else { return nil }
+            return device.pointee.stream_id
+        }
+        let streamId: UInt32?
+        if issueOverride != nil { streamId = read() }
+        else if let t = engineThreadHolder.current { streamId = (try? await t.run(read)) ?? nil }
+        else { streamId = nil }
+        guard let streamId else { return }
+        try? await rebindOutput(id, toStreamId: streamId)
     }
 
     /// Set the C device's `stream_id` field (T2, per-app multi-stream routing).

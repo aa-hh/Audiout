@@ -5404,10 +5404,13 @@ public final class NativeBackend: OutputBackend, LatencyConfigurable, MeteringCo
                     // A speaker only an app is routed to, restarted by the
                     // engine itself: its `.stopped` set the row to off, and no
                     // bind path runs to say it is connected again. A re-made
-                    // session gets its level pushed again, like any reconnect.
+                    // session gets its level pushed again, like any reconnect,
+                    // and the row shows the level that was pushed. Whole-system
+                    // routing pushes for a speaker it claims.
                     if self.streamBindings[id] != nil {
-                        if device.connectionState == .off {
-                            _ = self.connectVolumeSeed(id, outputID: outputID)
+                        if device.connectionState == .off, !self.isWholeSystemOperationallyClaimedLocked(id),
+                           let seededVolume = self.connectVolumeSeed(id, outputID: outputID) {
+                            self.applyLocal(id) { $0.volume = seededVolume }
                         }
                         self.setPerAppConnectionStateLocked(.connected, for: id)
                     }
@@ -6490,7 +6493,9 @@ public final class NativeBackend: OutputBackend, LatencyConfigurable, MeteringCo
     /// (`AirPlayEngine.swift:650-657`). So a freshly connected output nobody touched
     /// streams INAUDIBLY until the first slider drag. Every real (re)connect must
     /// push a real starting volume; this is that push, called from BOTH add-success
-    /// sites (`convergeDevice` and `applyEngineState`).
+    /// sites (`convergeDevice` and `applyEngineState`), and from `applyEngineState`'s
+    /// branch for a speaker only an app is routed to when the engine restarts its
+    /// session.
     ///
     /// Source of the level (G1-N1) for a USER-intended connect: ``connectVolumeProvider``
     /// — the user's configured connect volume (``AppSettings/connectVolume``, default
@@ -6529,6 +6534,10 @@ public final class NativeBackend: OutputBackend, LatencyConfigurable, MeteringCo
     /// removed at every real teardown — makes that whole class of drift impossible:
     /// there is no second set that can be stuck-set while `added` is clear, so every
     /// genuine reconnect (which necessarily re-flips `added` false→true) reseeds.
+    ///
+    /// The app-routed branch has no `added` edge to key on: such a speaker is never
+    /// in `added`. It calls in only while the row reads `.off`, which the session's
+    /// own `.stopped` report set, so it too pushes once per restart.
     ///
     /// On a connect the USER asked for, the seed reads ``connectVolumeProvider``
     /// (a `UserDefaults`-backed `AppSettings` read — cheap, non-blocking, unlike

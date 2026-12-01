@@ -453,6 +453,257 @@ extension SerializedEngineState {
             #expect(await engine.boundStreamId(for: id) == nil)
         }
 
+        // MARK: - A held AirPlay 2 listing restarts a playing AirPlay 1 speaker.
+
+        /// Stands in for the backends' session pointer: a stop clears it, a start
+        /// sets it. `outputs_device_apply_held_upgrade` only swaps a device whose
+        /// session is nil, so the stop has to clear it.
+        private static let sessionIssue: (UnsafeMutablePointer<output_device>, Int32) -> Int32 = { device, _ in
+            if device.pointee.session != nil { device.pointee.session = nil }
+            else { device.pointee.session = UnsafeMutableRawPointer(bitPattern: 0x1) }
+            return 1
+        }
+
+        private func descriptor(deviceid: String, kind: DeviceDescriptor.ServiceKind) -> DeviceDescriptor {
+            DeviceDescriptor(
+                name: "Sonos", address: "192.0.2.10", family: .ipv4, port: 7000,
+                kind: kind, txtRecord: ["deviceid": deviceid]
+            )
+        }
+
+        /// The defect this turns red: a speaker whose AirPlay 2 listing arrived
+        /// after its AirPlay 1 session started stayed on AirPlay 1 until someone
+        /// re-selected it.
+        @Test func airPlay2ListingArrivingMidSessionRestartsOnAirPlay2() async throws {
+            let id = OutputID(rawValue: 0xAABBCC000001)
+            let ap1 = UnsafeMutablePointer<output_device>.allocate(capacity: 1)
+            ap1.initialize(to: output_device())
+            ap1.pointee.id = id.rawValue
+            ap1.pointee.type = OUTPUT_TYPE_RAOP
+            let canonical = outputs_device_add(ap1, false)!
+            canonical.pointee.advertised = 1
+            canonical.pointee.state = OUTPUT_STATE_STOPPED
+
+            let engine = AirPlayEngine()
+            await engine.enterHeadlessTestMode(issue: Self.sessionIssue)
+            await engine.registerKnownOutputForTest(id)
+
+            async let start: OutputBindResult = engine.addOutput(id, streamId: 5)
+            try await fireBackendTransition(id: id.rawValue, to: OUTPUT_STATE_STREAMING, engine: engine)
+            _ = try await start
+            #expect(outputs_device_get(id.rawValue)?.pointee.type == OUTPUT_TYPE_RAOP)
+            #expect(outputs_device_get(id.rawValue)?.pointee.session != nil)
+
+            let ap2 = UnsafeMutablePointer<output_device>.allocate(capacity: 1)
+            ap2.initialize(to: output_device())
+            ap2.pointee.id = id.rawValue
+            ap2.pointee.type = OUTPUT_TYPE_AIRPLAY
+            let held = outputs_device_add(ap2, false)!
+            #expect(held.pointee.held_upgrade != nil, "the AirPlay 2 listing must be held while AirPlay 1 plays")
+            #expect(held.pointee.type == OUTPUT_TYPE_RAOP)
+
+            // No removeOutput/addOutput from here on: feeding the listing alone
+            // must stop the AirPlay 1 session and start the AirPlay 2 one.
+            async let fed: OutputID = engine.updateDiscovery(descriptor(deviceid: "AA:BB:CC:00:00:01", kind: .airplay))
+            try await fireBackendTransition(id: id.rawValue, to: OUTPUT_STATE_STOPPED, engine: engine)
+            try await fireBackendTransition(id: id.rawValue, to: OUTPUT_STATE_STREAMING, engine: engine)
+            #expect(try await fed == id)
+
+            // The swap freed the AirPlay 1 entry, so read the registry afresh.
+            let after = outputs_device_get(id.rawValue)
+            #expect(after?.pointee.type == OUTPUT_TYPE_AIRPLAY)
+            #expect(after?.pointee.held_upgrade == nil)
+            #expect(await engine.boundStreamId(for: id) == 5, "the restart must keep the speaker on the stream it was playing")
+            after?.pointee.session = nil
+        }
+
+        /// The defect this turns red: a speaker with only an AirPlay 1 listing was
+        /// refused, or was restarted when its listing was fed again.
+        @Test func airPlay1OnlySpeakerStillConnectsAndIsNotRestarted() async throws {
+            let id = OutputID(rawValue: 0xAABBCC000002)
+            let ap1 = UnsafeMutablePointer<output_device>.allocate(capacity: 1)
+            ap1.initialize(to: output_device())
+            ap1.pointee.id = id.rawValue
+            ap1.pointee.type = OUTPUT_TYPE_RAOP
+            let canonical = outputs_device_add(ap1, false)!
+            canonical.pointee.advertised = 1
+            canonical.pointee.state = OUTPUT_STATE_STOPPED
+
+            let engine = AirPlayEngine()
+            await engine.enterHeadlessTestMode(issue: Self.sessionIssue)
+            await engine.registerKnownOutputForTest(id)
+
+            // No transition is fired around either feed: a wrongly armed op would
+            // make the call return only after the op timeout. The type and
+            // session-pointer expectations after the second feed catch a restart.
+            let listing = descriptor(deviceid: "AA:BB:CC:00:00:02", kind: .raop)
+            #expect(try await engine.updateDiscovery(listing) == id)
+
+            async let start: Void = engine.addOutput(id)
+            try await fireBackendTransition(id: id.rawValue, to: OUTPUT_STATE_STREAMING, engine: engine)
+            try await start
+            #expect(outputs_device_get(id.rawValue)?.pointee.type == OUTPUT_TYPE_RAOP)
+            #expect(await engine.boundStreamId(for: id) == 0)
+            let session = outputs_device_get(id.rawValue)?.pointee.session
+            #expect(session != nil)
+
+            #expect(try await engine.updateDiscovery(listing) == id)
+            let device = outputs_device_get(id.rawValue)
+            #expect(device?.pointee.type == OUTPUT_TYPE_RAOP)
+            #expect(await engine.boundStreamId(for: id) == 0)
+            #expect(device?.pointee.session == session, "feeding an unchanged AirPlay 1 listing restarted the session")
+            device?.pointee.session = nil
+        }
+
+        /// Counts the start and stop calls a test's issue closure receives.
+        private final class IssueCount: @unchecked Sendable { var value = 0 }
+
+        /// An AirPlay 1 speaker already playing (session set by hand), with its
+        /// AirPlay 2 listing held by the registry.
+        private func addPlayingAirPlay1WithHeldAirPlay2(id: UInt64) {
+            let ap1 = UnsafeMutablePointer<output_device>.allocate(capacity: 1)
+            ap1.initialize(to: output_device())
+            ap1.pointee.id = id
+            ap1.pointee.type = OUTPUT_TYPE_RAOP
+            let canonical = outputs_device_add(ap1, false)!
+            canonical.pointee.advertised = 1
+            canonical.pointee.state = OUTPUT_STATE_STREAMING
+            canonical.pointee.session = UnsafeMutableRawPointer(bitPattern: 0x1)
+
+            let ap2 = UnsafeMutablePointer<output_device>.allocate(capacity: 1)
+            ap2.initialize(to: output_device())
+            ap2.pointee.id = id
+            ap2.pointee.type = OUTPUT_TYPE_AIRPLAY
+            _ = outputs_device_add(ap2, false)
+        }
+
+        /// The defect this turns red: a speaker stopped while its AirPlay 2
+        /// listing was arriving was started again, because the restart was
+        /// decided before it held the per-output gate.
+        @Test func speakerStoppedWhileRestartWaitedIsNotStartedAgain() async throws {
+            let id = OutputID(rawValue: 0xAABBCC000003)
+            addPlayingAirPlay1WithHeldAirPlay2(id: id.rawValue)
+            #expect(outputs_device_get(id.rawValue)?.pointee.held_upgrade != nil)
+
+            let count = IssueCount()
+            let engine = AirPlayEngine()
+            await engine.enterHeadlessTestMode(issue: { _, _ in count.value += 1; return 1 })
+            await engine.registerKnownOutputForTest(id, state: .streaming)
+
+            async let stop: Void = engine.removeOutput(id)
+            await SuiteWait.until("the stop holds the gate") {
+                engine.waiterIsArmedForTest(callbackId: 0)
+            }
+
+            async let fed: OutputID = engine.updateDiscovery(descriptor(deviceid: "AA:BB:CC:00:00:03", kind: .airplay))
+            await SuiteWait.until("the restart waits at the gate") {
+                engine.opWaiterCountForTest(id) == 1
+            }
+
+            outputs_device_get(id.rawValue)?.pointee.session = nil // the stop's teardown
+            try await fireBackendTransition(id: id.rawValue, to: OUTPUT_STATE_STOPPED, engine: engine)
+            try await stop
+            #expect(try await fed == id)
+
+            #expect(count.value == 1, "only the stop may reach the backend")
+            let device = outputs_device_get(id.rawValue)
+            #expect(device?.pointee.type == OUTPUT_TYPE_RAOP)
+            #expect(device?.pointee.held_upgrade != nil, "the held listing waits for the next start")
+            #expect(await engine.boundStreamId(for: id) == nil)
+        }
+
+        /// The defect this turns red: a second feed that arrived while the first
+        /// restart was still stopping the speaker stopped and started it a
+        /// second time.
+        @Test func secondListingFeedDuringARestartDoesNotRestartAgain() async throws {
+            let id = OutputID(rawValue: 0xAABBCC000004)
+            addPlayingAirPlay1WithHeldAirPlay2(id: id.rawValue)
+
+            let count = IssueCount()
+            let engine = AirPlayEngine()
+            await engine.enterHeadlessTestMode(issue: { _, _ in count.value += 1; return 1 })
+            await engine.registerKnownOutputForTest(id, state: .streaming)
+
+            let listing = descriptor(deviceid: "AA:BB:CC:00:00:04", kind: .airplay)
+            async let first: OutputID = engine.updateDiscovery(listing)
+            await SuiteWait.until("the first restart's stop is issued") {
+                engine.waiterIsArmedForTest(callbackId: 0)
+            }
+
+            async let second: OutputID = engine.updateDiscovery(listing)
+            await SuiteWait.until("the second feed waits at the gate") {
+                engine.opWaiterCountForTest(id) == 1
+            }
+
+            outputs_device_get(id.rawValue)?.pointee.session = nil // the stop's teardown
+            try await fireBackendTransition(id: id.rawValue, to: OUTPUT_STATE_STOPPED, engine: engine)
+            await SuiteWait.until("the restart's start is issued") {
+                engine.waiterIsArmedForTest(callbackId: 0)
+            }
+            // An actor call runs only after the start's body (swap, arm, issue) has finished.
+            #expect(await engine.hasArmedWaiterForTest(callbackId: 0))
+            outputs_device_get(id.rawValue)?.pointee.session = UnsafeMutableRawPointer(bitPattern: 0x1)
+            try await fireBackendTransition(id: id.rawValue, to: OUTPUT_STATE_STREAMING, engine: engine)
+            #expect(try await first == id)
+            // Cleared before the second feed is awaited: if it wrongly issues a
+            // stop, that op times out, and the timeout cleanup calls into the
+            // backend for any non-nil session, which this stand-in pointer is not.
+            let device = outputs_device_get(id.rawValue)
+            device?.pointee.session = nil
+            #expect(try await second == id)
+
+            #expect(count.value == 2, "one stop and one start, not a second restart")
+            #expect(device?.pointee.type == OUTPUT_TYPE_AIRPLAY)
+            #expect(device?.pointee.held_upgrade == nil)
+            #expect(await engine.boundStreamId(for: id) == 0)
+        }
+
+        /// The defect this turns red: a restart whose AirPlay 2 start failed made
+        /// the feed throw, or was repeated by the next feed.
+        @Test func failedRestartLeavesTheSpeakerOnAirPlay2AndIsNotRepeated() async throws {
+            let id = OutputID(rawValue: 0xAABBCC000005)
+            let ap1 = UnsafeMutablePointer<output_device>.allocate(capacity: 1)
+            ap1.initialize(to: output_device())
+            ap1.pointee.id = id.rawValue
+            ap1.pointee.type = OUTPUT_TYPE_RAOP
+            let canonical = outputs_device_add(ap1, false)!
+            canonical.pointee.advertised = 1
+            canonical.pointee.state = OUTPUT_STATE_STOPPED
+
+            let count = IssueCount()
+            let engine = AirPlayEngine()
+            await engine.enterHeadlessTestMode(issue: { device, cbId in
+                count.value += 1
+                return Self.sessionIssue(device, cbId)
+            })
+            await engine.registerKnownOutputForTest(id)
+
+            async let start: Void = engine.addOutput(id)
+            try await fireBackendTransition(id: id.rawValue, to: OUTPUT_STATE_STREAMING, engine: engine)
+            try await start
+
+            let ap2 = UnsafeMutablePointer<output_device>.allocate(capacity: 1)
+            ap2.initialize(to: output_device())
+            ap2.pointee.id = id.rawValue
+            ap2.pointee.type = OUTPUT_TYPE_AIRPLAY
+            _ = outputs_device_add(ap2, false)
+
+            let listing = descriptor(deviceid: "AA:BB:CC:00:00:05", kind: .airplay)
+            async let fed: OutputID = engine.updateDiscovery(listing)
+            try await fireBackendTransition(id: id.rawValue, to: OUTPUT_STATE_STOPPED, engine: engine)
+            try await fireBackendTransition(id: id.rawValue, to: OUTPUT_STATE_FAILED, engine: engine)
+            #expect(try await fed == id)
+
+            let device = outputs_device_get(id.rawValue)
+            #expect(device?.pointee.type == OUTPUT_TYPE_AIRPLAY)
+            #expect(device?.pointee.held_upgrade == nil)
+            device?.pointee.session = nil // a failed start has none
+
+            let issued = count.value
+            #expect(try await engine.updateDiscovery(listing) == id)
+            #expect(count.value == issued, "a failed restart was tried again by the next feed")
+        }
+
         /// Two overlapping binds on one output: the first holds the per-output
         /// gate while its session is being created, so the second must wait at
         /// the gate BEFORE it reads the idempotency state or writes

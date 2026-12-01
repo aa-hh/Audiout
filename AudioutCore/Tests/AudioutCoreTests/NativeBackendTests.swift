@@ -9374,6 +9374,93 @@ private func takeoverEvents(in events: [BackendEvent]) -> [TakeoverStatus?] {
         #expect(connectionState(backend, idle.id) == .off)
     }
 
+    /// The defect this turns red: a speaker turned off while the engine was restarting its session on AirPlay 2 kept a live session, because the app no longer counted it as playing and never asked the engine to stop.
+    @Test func deselectDuringTheEnginesOwnRestartStillStopsTheSession() async {
+        let (backend, engine, discovery) = makeBackend()
+        defer { backend.stop() }
+        let device = ap2Device(id: "AA:BB:CC:DD:EE:D9", name: "Race Test")
+        await startSelectAndStream(backend, engine, discovery, FakeCapture(), device)
+        await pollUntil { backend.stateQueue.sync { backend.added.contains(device.id) } }
+        await awaitConvergesSettled(backend)
+
+        // The engine's own restart reports `.stopped` first, which drops the
+        // speaker from `added` while the engine starts it again.
+        backend.applyEngineState(outputID: device.outputID, state: .stopped)
+        func removes() -> Int { engine.removedIDs.filter { $0 == device.outputID }.count }
+        let before = removes()
+
+        backend.setOutputSet([])
+        await pollUntil { removes() == before + 1 }
+        await awaitConvergesSettled(backend)
+        #expect(removes() == before + 1, "the deselect must reach the engine exactly once")
+    }
+
+    /// The defect this turns red: an ordinary deselect sent the engine two stops.
+    @Test func plainDeselectStopsTheSessionOnce() async {
+        let (backend, engine, discovery) = makeBackend()
+        defer { backend.stop() }
+        let device = ap2Device(id: "AA:BB:CC:DD:EE:DA", name: "Plain")
+        await startSelectAndStream(backend, engine, discovery, FakeCapture(), device)
+        await pollUntil { backend.stateQueue.sync { backend.added.contains(device.id) } }
+        await awaitConvergesSettled(backend)
+
+        backend.setOutputSet([])
+        await pollUntil { engine.removedIDs.contains(device.outputID) }
+        await awaitConvergesSettled(backend)
+        #expect(engine.removedIDs.filter { $0 == device.outputID }.count == 1)
+        #expect(!backend.stateQueue.sync { backend.deselectStopOwed.contains(device.id) })
+    }
+
+    /// The defect this turns red: a whole-system deselect stopped the session of a speaker an app is routed to.
+    @Test func deselectOfASpeakerAnAppIsRoutedToSendsNoEngineStop() async {
+        let (backend, engine, discovery) = makeBackend(
+            injectedPerAppCapture: workingPerAppCapture(bundleIDs: ["com.foo"]))
+        defer { backend.stop() }
+        let routed = ap2Device(id: "AA:BB:CC:DD:EE:DB", name: "Routed")
+        await startAndDiscover(backend, engine, discovery, routed)
+        backend.updateAppRoutes([route("com.foo", name: "Foo", toDevice: routed.id)])
+        await pollUntil { self.connectionState(backend, routed.id) == .connected }
+        await awaitConvergesSettled(backend)
+        let before = engine.removedIDs.filter { $0 == routed.outputID }.count
+
+        // An owed stop on a speaker that is not in `added` but has an app's session.
+        backend.stateQueue.sync {
+            backend.desiredOn[routed.id] = false
+            backend.deselectStopOwed.insert(routed.id)
+            backend.converging.insert(routed.id)
+        }
+        await backend.convergeDevice(id: routed.id, outputID: routed.outputID)
+        await awaitConvergesSettled(backend)
+
+        #expect(engine.removedIDs.filter { $0 == routed.outputID }.count == before)
+        #expect(!backend.stateQueue.sync { backend.deselectStopOwed.contains(routed.id) })
+        #expect(connectionState(backend, routed.id) == .connected)
+    }
+
+    /// The defect this turns red: a deselect that landed while another routine held the speaker's converge slot never got its owed stop, because releasing the slot requeued only on a wanted-versus-playing mismatch.
+    @Test func owedStopIsIssuedWhenTheConvergeSlotIsReleased() async {
+        let (backend, engine, discovery) = makeBackend()
+        defer { backend.stop() }
+        let device = ap2Device(id: "AA:BB:CC:DD:EE:DC", name: "Slot Held")
+        await startAndDiscover(backend, engine, discovery, device)
+        await awaitConvergesSettled(backend)
+        let before = engine.removedIDs.filter { $0 == device.outputID }.count
+
+        // The deselect landed while another routine held the slot; it now lets go.
+        let action = backend.stateQueue.sync {
+            backend.desiredOn[device.id] = false
+            backend.deselectStopOwed.insert(device.id)
+            backend.converging.insert(device.id)
+            return backend.releaseConvergingAndRequeueIfNeeded(id: device.id)
+        }
+        #expect(action.requeue == device.outputID)
+
+        await backend.convergeDevice(id: device.id, outputID: device.outputID)
+        await awaitConvergesSettled(backend)
+        #expect(engine.removedIDs.filter { $0 == device.outputID }.count == before + 1)
+        #expect(!backend.stateQueue.sync { backend.deselectStopOwed.contains(device.id) })
+    }
+
     /// Turns red if a thrown per-app bind stops reporting `.failed(.unknown)`.
     @Test func perAppOnlyBindThatThrowsReportsFailed() async {
         let (backend, engine, discovery) = makeBackend(

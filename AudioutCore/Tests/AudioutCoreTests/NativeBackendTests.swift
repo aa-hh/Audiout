@@ -9437,6 +9437,30 @@ private func takeoverEvents(in events: [BackendEvent]) -> [TakeoverStatus?] {
         #expect(connectionState(backend, routed.id) == .connected)
     }
 
+    /// The defect this turns red: a deselect that landed while another routine held the speaker's converge slot never got its owed stop, because releasing the slot requeued only on a wanted-versus-playing mismatch.
+    @Test func owedStopIsIssuedWhenTheConvergeSlotIsReleased() async {
+        let (backend, engine, discovery) = makeBackend()
+        defer { backend.stop() }
+        let device = ap2Device(id: "AA:BB:CC:DD:EE:DC", name: "Slot Held")
+        await startAndDiscover(backend, engine, discovery, device)
+        await awaitConvergesSettled(backend)
+        let before = engine.removedIDs.filter { $0 == device.outputID }.count
+
+        // The deselect landed while another routine held the slot; it now lets go.
+        let action = backend.stateQueue.sync {
+            backend.desiredOn[device.id] = false
+            backend.deselectStopOwed.insert(device.id)
+            backend.converging.insert(device.id)
+            return backend.releaseConvergingAndRequeueIfNeeded(id: device.id)
+        }
+        #expect(action.requeue == device.outputID)
+
+        await backend.convergeDevice(id: device.id, outputID: device.outputID)
+        await awaitConvergesSettled(backend)
+        #expect(engine.removedIDs.filter { $0 == device.outputID }.count == before + 1)
+        #expect(!backend.stateQueue.sync { backend.deselectStopOwed.contains(device.id) })
+    }
+
     /// Turns red if a thrown per-app bind stops reporting `.failed(.unknown)`.
     @Test func perAppOnlyBindThatThrowsReportsFailed() async {
         let (backend, engine, discovery) = makeBackend(

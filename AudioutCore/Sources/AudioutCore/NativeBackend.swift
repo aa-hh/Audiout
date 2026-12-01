@@ -2811,6 +2811,7 @@ public final class NativeBackend: OutputBackend, LatencyConfigurable, MeteringCo
             self.desiredOn.removeAll()
             self.converging.removeAll()
             self.streamReleaseOnSettle.removeAll()
+            self.deselectStopOwed.removeAll()
             self.failedGate.removeAll()
             self.fedDescriptors.removeAll()
             self.expectStaleFailure.removeAll()
@@ -3460,10 +3461,11 @@ public final class NativeBackend: OutputBackend, LatencyConfigurable, MeteringCo
         // wake re-kick + discovery re-drive are the recovery, and the suspension
         // handler clears `pendingScopeSettles`).
         guard !self.suspended else { return .none }
+        // An owed stop also requeues, so the converge pass can issue it.
         if !self.failedGate.contains(id),
            let want = self.desiredOn[id],
            let out = self.outputIDs[id],
-           want != self.added.contains(id) {
+           want != self.added.contains(id) || (!want && self.deselectStopOwed.contains(id)) {
             self.converging.insert(id)
             // Requeued: a deferred scope settle stays pending and defers to THAT
             // converge's own release — no waiting, bounded by claim transitions.
@@ -3592,8 +3594,12 @@ public final class NativeBackend: OutputBackend, LatencyConfigurable, MeteringCo
                 // Only the stop: the speaker is not in `added`, so the off arm's
                 // bookkeeping and its failure handling (marking it unavailable)
                 // do not apply. Loop again so a re-tick meanwhile is read fresh.
-                try? await engine.removeOutput(outputID)
-                Telemetry.log(.airplay, "deselect_engine_stop", ["device": id])
+                do {
+                    try await engine.removeOutput(outputID)
+                    Telemetry.log(.airplay, "deselect_engine_stop", ["device": id, "result": "ok"])
+                } catch {
+                    Telemetry.log(.airplay, "deselect_engine_stop", ["device": id, "result": "\(error)"])
+                }
                 continue
             }
 

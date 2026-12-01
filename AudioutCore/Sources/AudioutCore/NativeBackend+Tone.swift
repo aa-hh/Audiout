@@ -401,8 +401,8 @@ extension NativeBackend {
                 // It reaches no teardown — a connect the receiver refused, a
                 // receiver that vanished, a session that died out of band all
                 // leave `added` false — and a converge that finds `want == isOn`
-                // issues nothing and is not even requeued
-                // (`releaseConvergingAndRequeueIfNeeded`), so nothing else would
+                // issues at most the one stop a deselect owes
+                // (`deselectStopOwed`) and no teardown, so nothing else would
                 // ever release it: the stream would keep counting against the
                 // budget and a stale `0` would pin the speaker to the flat stream
                 // on every later reselect.

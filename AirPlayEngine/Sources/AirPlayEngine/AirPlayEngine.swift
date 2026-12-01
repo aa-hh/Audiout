@@ -173,6 +173,9 @@ public actor AirPlayEngine {
     // app-layer guard: every op resolves within the bounded op timeout, so a
     // waiter can block at most that long behind an in-flight op on the same id.
     private var opsInFlight: Set<OutputID> = []
+    /// Outputs the host asked to stop and has not asked to start since. A
+    /// listing that arrives for one of these never restarts it.
+    private var hostStopped: Set<OutputID> = []
     private var opWaiters: [OutputID: [CheckedContinuation<Void, Never>]] = [:]
     // Test-only nonisolated copy of `opWaiters[id]?.count`, so a `SuiteWait.until`
     // condition can see an op parked at the gate without awaiting the actor.
@@ -848,7 +851,8 @@ public actor AirPlayEngine {
     /// information by reading the result.
     @discardableResult
     public func addOutput(_ id: OutputID, streamId: UInt32) async throws -> OutputBindResult {
-        try await bind(id, streamId: streamId, serialize: true)
+        hostStopped.remove(id)
+        return try await bind(id, streamId: streamId, serialize: true)
     }
 
     /// Which stream `id`'s LIVE session is currently bound to, or `nil` if the
@@ -886,6 +890,7 @@ public actor AirPlayEngine {
     public func rebindOutput(_ id: OutputID, toStreamId streamId: UInt32) async throws {
         try requireStarted()
         guard knownOutputs[id] != nil else { throw AirPlayEngineError.unknownOutput(id) }
+        hostStopped.remove(id)
 
         await acquireOp(id)
         defer { releaseOp(id) }
@@ -962,6 +967,8 @@ public actor AirPlayEngine {
     /// await the completion. The device stays registered (re-addable) unless the
     /// dispatcher drops it. Primitive for `NativeBackend.removeOutput`.
     public func removeOutput(_ id: OutputID) async throws {
+        // Set before waiting at the gate, so a restart already waiting there sees it.
+        hostStopped.insert(id)
         try await unbind(id, serialize: true)
     }
 
@@ -1182,7 +1189,8 @@ public actor AirPlayEngine {
     /// arrived (held by shims/outputs.c) is stopped and started again on the
     /// same stream; the start swaps the listing in (`bind` runs
     /// `applyHeldUpgrade`). Without this it stays on AirPlay 1 until someone
-    /// re-selects it, and a Sonos plays nothing over AirPlay 1.
+    /// re-selects it, and a Sonos plays nothing over AirPlay 1. A speaker the
+    /// host asked to stop is left alone.
     private func restartOnHeldUpgrade(_ id: OutputID) async {
         // Looked at first without the gate, so a feed for a speaker with
         // nothing held never waits behind an op in flight.
@@ -1192,14 +1200,29 @@ public actor AirPlayEngine {
         defer { releaseOp(id) }
 
         // Decided under the gate: an op that ran while this waited (a stop,
-        // another restart, a move to another stream) changes the answer.
-        guard let streamId = await streamWithHeldUpgrade(id) else { return }
+        // another restart, a move to another stream) changes the answer. A
+        // stop that timed out leaves the session live, so the host's request
+        // is checked by itself.
+        guard !hostStopped.contains(id), let streamId = await streamWithHeldUpgrade(id) else { return }
         do {
             try await unbind(id, serialize: false)
+            // Leave it alone if the host asked for a stop while this one ran,
+            // or if a session is still attached: a start that timed out leaves
+            // one while the device reads stopped, and the stop above did nothing.
+            guard !hostStopped.contains(id), !(await hasSession(id)) else { return }
             _ = try await bind(id, streamId: streamId, serialize: false)
         } catch {
-            // The state stream reports a failed stop or start to the host.
+            // A failed stop or start reaches the host on the state stream. One
+            // that timed out does not, unless the sender's late result arrives.
         }
+    }
+
+    /// Whether the C device for `id` has a session attached.
+    private func hasSession(_ id: OutputID) async -> Bool {
+        let read: () -> Bool = { outputs_device_get(id.rawValue)?.pointee.session != nil }
+        if issueOverride != nil { return read() }
+        if let t = engineThreadHolder.current { return (try? await t.run(read)) ?? false }
+        return false
     }
 
     /// The stream `id`'s live session is on while the registry holds a

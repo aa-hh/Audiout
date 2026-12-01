@@ -9334,6 +9334,46 @@ private func takeoverEvents(in events: [BackendEvent]) -> [TakeoverStatus?] {
         #expect(backend.stateQueue.sync { backend.desiredOn[device.id] == nil })
     }
 
+    /// The defect this turns red: a speaker only an app is routed to read off, or was left without its level pushed again, after the engine restarted its session on AirPlay 2.
+    @Test func engineRestartOfAPerAppOnlySpeakerReadsConnectedAgain() async {
+        let (backend, engine, discovery) = makeBackend(
+            injectedPerAppCapture: workingPerAppCapture(bundleIDs: ["com.foo"]))
+        defer { backend.stop() }
+        let routed = ap2Device(id: "AA:BB:CC:DD:EE:D7", name: "Routed")
+        let idle = ap2Device(id: "AA:BB:CC:DD:EE:D8", name: "Idle")
+        await startAndDiscoverPair(backend, engine, discovery, routed, idle)
+
+        backend.updateAppRoutes([route("com.foo", name: "Foo", toDevice: routed.id)])
+        await pollUntil { self.connectionState(backend, routed.id) == .connected }
+        await pollUntil { backend.stateQueue.sync { !backend.volumeInFlight.contains(routed.outputID) } }
+        func routedVolumeCalls() -> Int { engine.volumeCalls.filter { $0.0 == routed.outputID }.count }
+        let before = routedVolumeCalls()
+
+        // The ordinary bind's own streaming echo pushes no level: none issued
+        // (still in flight) and none landed.
+        backend.applyEngineState(outputID: routed.outputID, state: .streaming)
+        #expect(!backend.stateQueue.sync { backend.volumeInFlight.contains(routed.outputID) })
+        #expect(routedVolumeCalls() == before)
+
+        // The engine's own restart: a stop, then the session streaming again.
+        backend.applyEngineState(outputID: routed.outputID, state: .stopped)
+        #expect(connectionState(backend, routed.id) == .off)
+        backend.applyEngineState(outputID: routed.outputID, state: .streaming)
+        #expect(connectionState(backend, routed.id) == .connected)
+        let expected = backend.stateQueue.sync {
+            backend.engineVolume(forID: routed.id, uiVolume: backend.known[routed.id]!.volume)
+        }
+        #expect(await waitForVolumePush(engine, routed.outputID, expected),
+                "the re-made session must get its level pushed again")
+        await pollUntil { backend.stateQueue.sync { !backend.volumeInFlight.contains(routed.outputID) } }
+        #expect(routedVolumeCalls() == before + 1)
+
+        // No app route and no whole-system intent: the same pair leaves it off.
+        backend.applyEngineState(outputID: idle.outputID, state: .stopped)
+        backend.applyEngineState(outputID: idle.outputID, state: .streaming)
+        #expect(connectionState(backend, idle.id) == .off)
+    }
+
     /// Turns red if a thrown per-app bind stops reporting `.failed(.unknown)`.
     @Test func perAppOnlyBindThatThrowsReportsFailed() async {
         let (backend, engine, discovery) = makeBackend(

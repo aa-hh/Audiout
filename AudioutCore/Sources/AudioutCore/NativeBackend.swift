@@ -5403,8 +5403,12 @@ public final class NativeBackend: OutputBackend, LatencyConfigurable, MeteringCo
                     }
                     // A speaker only an app is routed to, restarted by the
                     // engine itself: its `.stopped` set the row to off, and no
-                    // bind path runs to say it is connected again.
+                    // bind path runs to say it is connected again. A re-made
+                    // session gets its level pushed again, like any reconnect.
                     if self.streamBindings[id] != nil {
+                        if device.connectionState == .off {
+                            _ = self.connectVolumeSeed(id, outputID: outputID)
+                        }
                         self.setPerAppConnectionStateLocked(.connected, for: id)
                     }
                     return nil

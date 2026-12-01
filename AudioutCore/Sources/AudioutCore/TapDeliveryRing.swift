@@ -27,6 +27,14 @@ import CoreAudio
 /// one larger than a slot is dropped and counted in `ringOversize`. Both counts
 /// ride on the next entry's ``TapIOCounters``, so they reach the
 /// `capture_health` line like the tap's other counts.
+///
+/// The ring's memory is pinned in RAM with `mlock` at init, so the IO block can
+/// never page-fault on it. Unpinned, it was ordinary heap: under memory
+/// pressure macOS paged out one 32 KiB slot, and the IO block that next wrote
+/// it faulted it back (`PageFaultsOnIOThread`, two page faults), ran 10.68 ms
+/// against a normal 0.06 ms and lost two cycles, 23.2 ms of silence on every
+/// speaker. If `mlock` is refused the ring still works unpinned, and
+/// ``memoryWired`` reports it as `ringWired=0` on the `capture_health` line.
 final class TapDeliveryRing: @unchecked Sendable {
     /// Entries the ring holds: 64 cycles is 743 ms at 512 frames and 44.1 kHz.
     static let defaultSlotCount = 64
@@ -50,6 +58,10 @@ final class TapDeliveryRing: @unchecked Sendable {
     private let bytes: UnsafeMutableRawPointer
     private let chunkLengths: UnsafeMutablePointer<Int>
     private let entries: UnsafeMutablePointer<Entry>
+    /// The three regions above as (start, byte count), for `munlock` in deinit.
+    private let wiredRegions: [(UnsafeRawPointer, Int)]
+    /// True when `mlock` pinned all three regions; false leaves none pinned.
+    let memoryWired: Bool
 
     private let lock = OSAllocatedUnfairLock()
     /// Entries pushed and not yet popped. Under `lock`.
@@ -82,9 +94,23 @@ final class TapDeliveryRing: @unchecked Sendable {
         chunkLengths.initialize(repeating: 0, count: self.slotCount * self.chunkCount)
         entries = UnsafeMutablePointer<Entry>.allocate(capacity: self.slotCount)
         entries.initialize(repeating: Entry(), count: self.slotCount)
+        // Touch every page of `bytes` now (the other two are initialised
+        // above), then pin all three. A partial pin is undone, so a failure
+        // leaves nothing pinned and never stops the ring from working.
+        bytes.initializeMemory(as: UInt8.self, repeating: 0, count: self.slotCount * self.slotBytes)
+        let regions: [(UnsafeRawPointer, Int)] = [
+            (UnsafeRawPointer(bytes), self.slotCount * self.slotBytes),
+            (UnsafeRawPointer(chunkLengths), self.slotCount * self.chunkCount * MemoryLayout<Int>.stride),
+            (UnsafeRawPointer(entries), self.slotCount * MemoryLayout<Entry>.stride),
+        ]
+        let pinned = regions.filter { mlock($0.0, $0.1) == 0 }
+        memoryWired = pinned.count == regions.count
+        if !memoryWired { for region in pinned { munlock(region.0, region.1) } }
+        wiredRegions = memoryWired ? regions : []
     }
 
     deinit {
+        for region in wiredRegions { munlock(region.0, region.1) }
         bytes.deallocate()
         chunkLengths.deallocate()
         entries.deinitialize(count: slotCount)
@@ -209,6 +235,7 @@ final class TapDeliveryRing: @unchecked Sendable {
                 var buffer = CapturedBuffer(channelData: channelData, frameCount: entry.frameCount, pts: entry.pts,
                                             sampleTime: entry.sampleTime, ioCounters: entry.counters)
                 buffer.ringMaxDepth = entry.maxDepth
+                buffer.ringWired = memoryWired
                 buffer.maxIoBlockNanos = entry.maxIoBlockNanos
                 deliver(buffer)
                 return false

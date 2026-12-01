@@ -1735,7 +1735,8 @@ public final class NativeCaptureCoordinator: @unchecked Sendable {
     private func handleBuffer(_ buffer: CapturedBuffer) {
         let callStartNanos = Self.monotonicNanos()
         defer { captureHealth.noteHandleDuration(Self.monotonicNanos() &- callStartNanos) }
-        captureHealth.noteRing(depth: buffer.ringMaxDepth, ioBlockNanos: buffer.maxIoBlockNanos)
+        captureHealth.noteRing(depth: buffer.ringMaxDepth, ioBlockNanos: buffer.maxIoBlockNanos,
+                               wired: buffer.ringWired)
         // This is the tap's delivery thread: never take `queue` here, because
         // `start`/`stop`/`recreateTap`/`updateRouting` hold it while they do
         // slow work. See the policy at `startIOProc`'s IOProc block.
@@ -1960,6 +1961,7 @@ public final class NativeCaptureCoordinator: @unchecked Sendable {
         let maxHandleNanos = health.maxHandleNanosForHealth.pointee
         let maxIoBlockNanos = health.maxIoBlockNanosForHealth.pointee
         let ringMaxDepth = health.ringMaxDepthForHealth.pointee
+        let ringWired = health.ringWired.pointee
         let stageMaxima = health.takeStageMaxima(forGap: false)
         health.healthStartNanos = nowNanos
         health.healthBaseline = io
@@ -1975,6 +1977,7 @@ public final class NativeCaptureCoordinator: @unchecked Sendable {
                 "ringOverflows": "\(delta.ringOverflows)",
                 "ringOversize": "\(delta.ringOversize)",
                 "ringMaxDepth": "\(ringMaxDepth)",
+                "ringWired": ringWired ? "1" : "0",
                 "snapshotWaits": "\(waitDelta)",
                 "emptyBufferListReturns": "\(delta.emptyBufferListReturns)",
                 "emptyInterleavedReturns": "\(delta.emptyInterleavedReturns)",
@@ -2445,6 +2448,8 @@ public final class NativeCaptureCoordinator: @unchecked Sendable {
         /// in the tap's delivery ring, since the last `capture_health` line.
         let maxIoBlockNanosForHealth = UnsafeMutablePointer<Int64>.allocate(capacity: 1)
         let ringMaxDepthForHealth = UnsafeMutablePointer<Int>.allocate(capacity: 1)
+        /// Whether the last delivered buffer's ring had its memory pinned.
+        let ringWired = UnsafeMutablePointer<Bool>.allocate(capacity: 1)
 
         var lastSeenCallbacks = 0
         /// Sample time of the last captured buffer handed downstream.
@@ -2466,6 +2471,7 @@ public final class NativeCaptureCoordinator: @unchecked Sendable {
             maxHandleNanosForGap.initialize(to: 0)
             maxIoBlockNanosForHealth.initialize(to: 0)
             ringMaxDepthForHealth.initialize(to: 0)
+            ringWired.initialize(to: false)
         }
 
         deinit {
@@ -2475,6 +2481,7 @@ public final class NativeCaptureCoordinator: @unchecked Sendable {
             maxHandleNanosForGap.deallocate()
             maxIoBlockNanosForHealth.deallocate()
             ringMaxDepthForHealth.deallocate()
+            ringWired.deallocate()
         }
 
         func noteHandleDuration(_ nanos: Int64) {
@@ -2482,7 +2489,8 @@ public final class NativeCaptureCoordinator: @unchecked Sendable {
             if nanos > maxHandleNanosForGap.pointee { maxHandleNanosForGap.pointee = nanos }
         }
 
-        func noteRing(depth: Int, ioBlockNanos: Int64) {
+        func noteRing(depth: Int, ioBlockNanos: Int64, wired: Bool) {
+            ringWired.pointee = wired
             if depth > ringMaxDepthForHealth.pointee { ringMaxDepthForHealth.pointee = depth }
             if ioBlockNanos > maxIoBlockNanosForHealth.pointee { maxIoBlockNanosForHealth.pointee = ioBlockNanos }
         }
@@ -3117,6 +3125,9 @@ public struct CapturedBuffer: Sendable {
     /// span. Zero from a tap that has no ring.
     public var ringMaxDepth = 0
     public var maxIoBlockNanos: Int64 = 0
+    /// Whether that ring's memory is pinned in RAM (``TapDeliveryRing/memoryWired``).
+    /// False from a tap that has no ring.
+    public var ringWired = false
 
     public init(channelData: [Data], frameCount: Int, pts: timespec,
                 sampleTime: Double? = nil, ioCounters: TapIOCounters = TapIOCounters()) {
@@ -4318,7 +4329,10 @@ final class CoreAudioSystemTap: SystemAudioTap, @unchecked Sendable {
             //    the host time into a pts, store the capture time in this tap's
             //    ``TapCaptureStamp`` (one word, no lock), copy the cycle's bytes
             //    into this tap's ``TapDeliveryRing`` (memory allocated once, in
-            //    `startIOProc`), wake the ring's consumer thread, and return. It
+            //    `startIOProc`, and pinned in RAM so this block cannot page-fault
+            //    on it; see the ring's own comment for the measured fault and
+            //    `ringWired` on `capture_health` for whether the pin held),
+            //    wake the ring's consumer thread, and return. It
             //    never allocates, never creates an array or `Data`, never logs,
             //    never `sync`s onto a queue, and takes only the ring's own lock,
             //    whose two holders each read or write a few integers.

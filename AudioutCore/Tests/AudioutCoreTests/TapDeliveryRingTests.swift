@@ -80,9 +80,12 @@ import CoreAudio
     // MARK: Tests
 
     // Turns red if the consumer reads the wrong slot, stamps a new pts when it
-    // pops, or loses a cycle's bytes, counts or IO block time on the way.
+    // pops, or loses a cycle's bytes, counts or IO block time on the way; or
+    // if init stops pinning the ring's memory with `mlock`, or the pin result
+    // stops reaching the delivered buffer.
     @Test func cyclesArriveInCaptureOrderWithTheirOwnStamps() async {
         let ring = TapDeliveryRing(slotCount: 16, chunkCount: 2, slotBytes: 64)
+        #expect(ring.memoryWired)
         let collector = Collector()
         ring.start(threadName: "test.ring.order") { collector.add($0) }
         defer { ring.stop() }
@@ -105,6 +108,7 @@ import CoreAudio
         #expect(buffers.map { firstSample($0.channelData[1]) } == (0..<10).map(Float.init))
         #expect(buffers[3].maxIoBlockNanos == 7_000)
         #expect(buffers[4].maxIoBlockNanos == 0, "an IO block's time rides on one entry only")
+        #expect(buffers.allSatisfy { $0.ringWired })
     }
 
     // Turns red if push waits for the consumer (a lock held across `deliver`,

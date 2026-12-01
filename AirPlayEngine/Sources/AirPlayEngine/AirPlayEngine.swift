@@ -173,6 +173,9 @@ public actor AirPlayEngine {
     // app-layer guard: every op resolves within the bounded op timeout, so a
     // waiter can block at most that long behind an in-flight op on the same id.
     private var opsInFlight: Set<OutputID> = []
+    /// Outputs the host asked to stop and has not asked to start since. A
+    /// listing that arrives for one of these never restarts it.
+    private var hostStopped: Set<OutputID> = []
     private var opWaiters: [OutputID: [CheckedContinuation<Void, Never>]] = [:]
     // Test-only nonisolated copy of `opWaiters[id]?.count`, so a `SuiteWait.until`
     // condition can see an op parked at the gate without awaiting the actor.
@@ -848,7 +851,8 @@ public actor AirPlayEngine {
     /// information by reading the result.
     @discardableResult
     public func addOutput(_ id: OutputID, streamId: UInt32) async throws -> OutputBindResult {
-        try await bind(id, streamId: streamId, serialize: true)
+        hostStopped.remove(id)
+        return try await bind(id, streamId: streamId, serialize: true)
     }
 
     /// Which stream `id`'s LIVE session is currently bound to, or `nil` if the
@@ -886,6 +890,7 @@ public actor AirPlayEngine {
     public func rebindOutput(_ id: OutputID, toStreamId streamId: UInt32) async throws {
         try requireStarted()
         guard knownOutputs[id] != nil else { throw AirPlayEngineError.unknownOutput(id) }
+        hostStopped.remove(id)
 
         await acquireOp(id)
         defer { releaseOp(id) }
@@ -962,6 +967,8 @@ public actor AirPlayEngine {
     /// await the completion. The device stays registered (re-addable) unless the
     /// dispatcher drops it. Primitive for `NativeBackend.removeOutput`.
     public func removeOutput(_ id: OutputID) async throws {
+        // Set before waiting at the gate, so a restart already waiting there sees it.
+        hostStopped.insert(id)
         try await unbind(id, serialize: true)
     }
 
@@ -1182,7 +1189,8 @@ public actor AirPlayEngine {
     /// arrived (held by shims/outputs.c) is stopped and started again on the
     /// same stream; the start swaps the listing in (`bind` runs
     /// `applyHeldUpgrade`). Without this it stays on AirPlay 1 until someone
-    /// re-selects it, and a Sonos plays nothing over AirPlay 1.
+    /// re-selects it, and a Sonos plays nothing over AirPlay 1. A speaker the
+    /// host asked to stop is left alone.
     private func restartOnHeldUpgrade(_ id: OutputID) async {
         // Looked at first without the gate, so a feed for a speaker with
         // nothing held never waits behind an op in flight.
@@ -1192,10 +1200,14 @@ public actor AirPlayEngine {
         defer { releaseOp(id) }
 
         // Decided under the gate: an op that ran while this waited (a stop,
-        // another restart, a move to another stream) changes the answer.
-        guard let streamId = await streamWithHeldUpgrade(id) else { return }
+        // another restart, a move to another stream) changes the answer. A
+        // stop that timed out leaves the session live, so the host's request
+        // is checked by itself.
+        guard !hostStopped.contains(id), let streamId = await streamWithHeldUpgrade(id) else { return }
         do {
             try await unbind(id, serialize: false)
+            // A stop the host asked for while this one ran: leave it stopped.
+            guard !hostStopped.contains(id) else { return }
             _ = try await bind(id, streamId: streamId, serialize: false)
         } catch {
             // The state stream reports a failed stop or start to the host.

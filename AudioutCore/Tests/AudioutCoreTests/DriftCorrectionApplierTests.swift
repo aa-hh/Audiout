@@ -360,6 +360,47 @@ import Testing
                 "the whole slew had landed before the verify was asked for")
     }
 
+    // Turns red if `finishSlewsInGap` stops committing a slewed speaker that
+    // `programBecameSilent` returned no correction for, leaving its steps
+    // unsaved, its calibration unmarked and its waiting verify unfired.
+    @Test func aGapStoresASlewThePolicyHasAlreadyResolved() {
+        let room = Room(["bt": .init(measuredLatencyMs: 150, trueLatencyMs: 162)])
+        let verify = VerifyLog()
+        let verifyClock = ManualDelayClock()
+        let slew = DriftCorrectionApplierSinkTests.RenderLoopSlewClock()
+        // Calls: 1 first decide, 2 inline step, 3-5 manual steps, 6 second
+        // decide, 7 one manual step, 8 the step that finds the gap.
+        let silent = Silence(silentFromCall: 8)
+        let applier = DriftCorrectionApplier(
+            isBluetooth: { _ in true },
+            currentLatencyMs: { room.measuredLatencyMs($0) },
+            writeLatencyMs: { ms, uid, persist in room.write(ms, uid, persist) },
+            markCalibrationStale: { room.recordStale($0) },
+            programIsSilent: { silent.ask() },
+            scheduleVerify: { verify.record($0) },
+            policy: DriftCorrectionPolicy(verifyMode: .applyThenVerify),
+            verifyClock: verifyClock.clock,
+            slewClock: slew.clock)
+
+        applier.handle([.init(deviceUID: "bt", errorMs: 12, hostNanos: 0, isBestGuess: true)])
+        slew.waitForFirstStep(of: applier)
+        for _ in 0..<3 { slew.step() }
+        applier.handle([.init(deviceUID: "bt", errorMs: 6, hostNanos: 1, isBestGuess: false)])
+        drain(applier)
+        slew.step()
+        #expect(room.measuredLatencyMs("bt") == 155)
+        #expect(room.allWrites.allSatisfy { !$0.persist })
+        #expect(room.staleMarks.isEmpty)
+        #expect(verifyClock.pendingCount == 0)
+        slew.step()
+
+        #expect(room.allWrites.map(\.ms) == [151, 152, 153, 154, 155, 155])
+        #expect(room.allWrites.map(\.persist) == [false, false, false, false, false, true])
+        #expect(room.staleMarks == ["bt"])
+        verifyClock.fireAll()
+        #expect(verify.all.map { $0.uids } == [["bt"]])
+    }
+
     // Turns red if a correction at or above the surfacing line stops reaching
     // the state a surface reads, or if the state sticks after it is cleared.
     // The ≥ 40 ms half of spec decision 6 — the user is told about a move that

@@ -105,8 +105,10 @@ build until that server answers. The artifact it produces is the one a buyer
 pays for, and the address goes into Info.plist — every installed copy polls it
 forever and cannot be redirected afterwards, so a wrong or unreachable value
 costs buyers both key validation and the update channel that would deliver the
-fix. Unauthenticated, the feed must answer `401 license key required`; anything
-else fails the build before it starts. See "Pre-flight" in `make-release.sh`.
+fix. The feed must answer `200` with a Sparkle appcast whose download link is
+that same server's `/download` (the license server serves its feed to every
+caller since 2026-11-15); anything else fails the build before it starts. See
+"Pre-flight" in `make-release.sh`.
 
 `SPARKLE_FEED_URL` / `SPARKLE_ED_PUBLIC_KEY` are consumed by `make-app.sh`
 (which `make-release.sh` calls internally). Setting only one is a hard error —

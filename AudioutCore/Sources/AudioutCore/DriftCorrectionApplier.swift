@@ -197,6 +197,11 @@ final class DriftCorrectionApplier: @unchecked Sendable {
         ])
         switch correction.placement {
         case .inGap:
+            // The fresh error is the whole move still needed, so what is left
+            // of a running slew must not step on top of it.
+            slewRemainingMs[uid] = nil
+            slewAppliedMs[uid] = nil
+            if slewRemainingMs.isEmpty { stopTimer() }
             move(uid, byMs: correction.ms, persist: true)
         case .slew:
             // A re-correction replaces what is left of the old one: the fresh

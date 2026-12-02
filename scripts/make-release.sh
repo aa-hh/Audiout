@@ -72,13 +72,24 @@ export AUDIOUT_BUY_URL="${AUDIOUT_BUY_URL:-https://audiout.app/buy}"
 # gets baked rather than one nothing will use.
 FEED_URL="${SPARKLE_FEED_URL:-$AUDIOUT_LICENSE_URL/appcast.xml}"
 
-# Unauthenticated, the license server answers its feed 401 "license key
-# required". Any other answer means this URL is not the license server right
-# now — which is not hypothetical: a stray Cloudflare route once left
-# license.audiout.app serving the marketing site, and a release cut in that
-# window would have shipped a permanently broken updater to every buyer.
+# The license server answers its feed to every caller, with or without a key
+# (open since 2026-11-15; `GET /appcast.xml` in the license server's README):
+# HTTP 200 and a Sparkle appcast whose download link points back at the
+# server's own /download. Both halves are checked, because 200 alone proves
+# nothing — a stray Cloudflare route once left license.audiout.app serving the
+# marketing site, which also answers 200, and a release cut in that window
+# would have shipped a permanently broken updater to every buyer.
+#
+# razor: the first release of a new major has no appcast-vN.xml yet, so the
+# server answers 404 and this stops. When that release comes, accept 404
+# together with an answer only the license server gives (POST /v1/validate
+# returns JSON with a "status" field).
 echo "==> Pre-flight: $FEED_URL must answer as the license server"
-FEED_STATUS="$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "$FEED_URL")" || FEED_CURL_EXIT=$?
+FEED_ORIGIN="$(printf '%s' "$FEED_URL" | sed -E 's|^(https://[^/]+).*|\1|')"
+# One request: the body, then the status code on a line of its own.
+FEED_RESPONSE="$(curl -s -w '\n%{http_code}' --max-time 15 "$FEED_URL")" || FEED_CURL_EXIT=$?
+FEED_STATUS="${FEED_RESPONSE##*$'\n'}"
+FEED_BODY="${FEED_RESPONSE%$'\n'*}"
 # Not reached at all (no DNS, no route, timeout) is a different problem from
 # reached-and-answered-wrong, and pointing at the URL would misdiagnose it.
 if [ -n "${FEED_CURL_EXIT:-}" ]; then
@@ -86,13 +97,19 @@ if [ -n "${FEED_CURL_EXIT:-}" ]; then
   echo "       This says nothing about whether the URL is correct. Check your connection, then re-run." >&2
   exit 1
 fi
-if [ "$FEED_STATUS" != "401" ]; then
-  echo "ERROR: $FEED_URL answered HTTP $FEED_STATUS, expected 401 (license key required)" >&2
+if [ "$FEED_STATUS" != "200" ]; then
+  echo "ERROR: $FEED_URL answered HTTP $FEED_STATUS, expected 200 with the Sparkle feed" >&2
   echo "       That URL is baked into every copy of this release and cannot be changed afterwards." >&2
   echo "       Check the Worker is deployed and that no other Cloudflare route is shadowing the hostname, then re-run." >&2
   exit 1
 fi
-echo "    ok — 401 license key required"
+if ! printf '%s' "$FEED_BODY" | grep -q 'xmlns:sparkle=' || ! printf '%s' "$FEED_BODY" | grep -qF "<enclosure url=\"$FEED_ORIGIN/download\""; then
+  echo "ERROR: $FEED_URL answered HTTP 200, but not with the license server's feed (a Sparkle appcast whose download is $FEED_ORIGIN/download)" >&2
+  echo "       That URL is baked into every copy of this release and cannot be changed afterwards." >&2
+  echo "       Check that no other Cloudflare route is shadowing the hostname, then re-run." >&2
+  exit 1
+fi
+echo "    ok — the Sparkle feed, with its download at $FEED_ORIGIN/download"
 
 # Release builds always carry the canonical shipping identity — never a
 # side-by-side test id. Unlike a live-test handoff build (which MUST get a

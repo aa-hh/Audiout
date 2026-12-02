@@ -295,6 +295,35 @@ import Testing
         #expect(answers >= BTAlignmentPosterior.minAnswersForUnreachable)
     }
 
+    /// A belief that has converged on a reachable offset inside the outermost
+    /// wing keeps its proposal rather than bowing out. Turns red if
+    /// massIsPinnedInAWing goes back to judging wing mass alone, without
+    /// requiring the 95% interval to reach the end of the grid.
+    @Test func aBeliefConvergedNearTheRangeEndProposesInsteadOfBowingOut() {
+        var estimator = BTAlignmentPosterior(range: -490...10)
+        var first = true
+        while case .asking(let levelMs) = estimator.phase, estimator.answerCount < 40 {
+            if first {
+                estimator.record(.together)
+                first = false
+                continue
+            }
+            let residual = 0 - levelMs
+            if residual > 4 {
+                estimator.record(.target)
+            } else if residual < -4 {
+                estimator.record(.reference)
+            } else {
+                estimator.record(.together)
+            }
+        }
+        #expect(estimator.answerCount >= BTAlignmentPosterior.minAnswersForUnreachable)
+        #expect(estimator.credibleIntervalMs.upperBound < 10)
+        #expect(estimator.phase == .proposing(valueMs: 0))
+        estimator.acceptProposal()
+        #expect(estimator.phase == .converged(resultMs: 0))
+    }
+
     /// A listener whose answers contradict each other never lands on a value
     /// they will agree with, and the run says so rather than asking forever.
     /// Two-thirds one way and a third the other is the shape that does it:

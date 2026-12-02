@@ -1298,7 +1298,8 @@ public final class SetupModel {
 
         if let silentAudio = audioProbe.currentStatusSilently() {
             logReportedVsActual(site: "SetupModel.auditRequiredPermissions", reported: audioStatus, silent: silentAudio)
-            if silentAudio != audioStatus {
+            // A proven .granted is sticky against an .unknown silent read, as in refreshStatuses(); a real .denied still downgrades.
+            if silentAudio != audioStatus, !(audioStatus == .granted && silentAudio == .unknown) {
                 audioStatus = silentAudio
                 changed = true
             }

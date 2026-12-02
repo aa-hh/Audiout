@@ -1386,6 +1386,21 @@ extension SerializedSharedState {
         #expect(model.audioStatus == .granted, "nil silent read must not overwrite the cached status")
     }
 
+    /// Turns red if auditRequiredPermissions adopts an .unknown silent read over a tone-proven .granted.
+    @Test func auditNeverUnsaysAProvenAudioGrant() async {
+        let silentAudio = SilentAudioProbe(probeResult: .granted, silentResult: .unknown)
+        let model = SetupModel(audioProbe: silentAudio,
+                               localNetwork: SpyLocalNetwork(),
+                               remoteControl: SpyRemoteControl(),
+                               ptpHelper: FakePTPHelper(),
+                               settings: AppSettings(defaults: defaults))
+        await model.requestAudioCapture()
+        #expect(model.audioStatus == .granted)
+        _ = await model.auditRequiredPermissions(trustingProvenLocalNetworkGrant: true)
+        #expect(model.audioStatus == .granted)
+        #expect(!model.requiredPermissionsNotGranted().contains(.audioCapture))
+    }
+
     @Test func auditRequiredPermissionsReprobesEngagedLocalNetworkOnly() async {
         let silentAudio = SilentAudioProbe(silentResult: .granted)
         let net = SpyLocalNetwork()

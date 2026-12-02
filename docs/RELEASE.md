@@ -67,6 +67,75 @@ Two things stay manual, and neither is optional:
 2. Download through `/download?key=<a real key>` and open the app once from
    `/Applications`. `VERIFY_KEY` does the download half; opening it is yours.
 
+### Running it when the main checkout has uncommitted work
+
+`release.sh` refuses a dirty tree and a `main` behind `origin/main`. When the
+main checkout holds work that must not be touched, release from a separate
+clone instead. This is how 1.4.0 and 1.4.2 were cut:
+
+```bash
+git clone --reference "<main checkout>" --dissociate --branch main git@github.com:aa-hh/Audiout.git .claude/worktrees/release-<version>-main
+cp "<main checkout>/.env" .claude/worktrees/release-<version>-main/.env
+```
+
+A fresh clone has no Sparkle tools until something has built there, so point
+the two tool variables at a checkout that has them, and answer the version
+prompt with `YES=1` when no terminal is attached:
+
+```bash
+SIGN_UPDATE="<checkout>/AudioutCore/.build/artifacts/sparkle/Sparkle/bin/sign_update" GENERATE_KEYS="<checkout>/AudioutCore/.build/artifacts/sparkle/Sparkle/bin/generate_keys" YES=1 scripts/release.sh 1.4.2
+```
+
+From a cold clone the whole run took about five minutes for 1.4.2, both Apple
+notary waits included. Keep the clone until `verify-standalone-app.sh` has run
+on its `build/Audiout.app`.
+
+### After publishing: prove what a buyer gets
+
+`release.sh` exiting 0 says the uploads were accepted. These say what the
+license server now serves, and that Apple signed off on it. Run them after
+every release; each takes seconds.
+
+```bash
+curl -s https://license.audiout.app/appcast.xml
+curl -sI https://license.audiout.app/download/latest
+curl -s -o /tmp/published.dmg https://license.audiout.app/download/latest
+shasum -a 256 /tmp/published.dmg build/Audiout-<version>.dmg
+spctl -a -t open --context context:primary-signature -vv /tmp/published.dmg
+xcrun stapler validate /tmp/published.dmg
+xcrun notarytool history --keychain-profile audiout-notary
+```
+
+What right looks like: the appcast lists the new version, its build number and
+`https://audiout.app/releases#<version>`; the `HEAD` names
+`Audiout-<version>.dmg`; the two checksums match; `spctl` prints `accepted`
+and `source=Notarized Developer ID`; `stapler` prints `The validate action
+worked!`; and the notary history shows `Accepted` for both
+`Audiout-notarize.zip` and `Audiout-<version>.dmg`. Then open the installed
+app's Settings › General › "Check for Updates…" on a Mac running the previous
+version: it should offer the new one with the notes showing in the window.
+
+The `GET` of `/download/latest` counts as one public download.
+
+### When someone says the download will not open
+
+Check the claim before changing anything. `xcrun notarytool history` keeps
+Apple's verdict for every submission, and `spctl` and `stapler` (above) give
+Gatekeeper's verdict on any copy of the file, including one the person sends
+back. 1.4.0, 1.4.1 and 1.4.2 were all accepted by Apple, as the app and as the
+disk image.
+
+A correctly signed copy still will not open on two kinds of Mac, and people
+often describe both as "not signed" or "damaged":
+
+- **An Intel Mac.** The app is built for Apple Silicon only (`lipo -archs`
+  on the binary prints `arm64`).
+- **macOS older than 14.4.** That is the app's minimum (`MIN_MACOS` in
+  `make-app.sh`).
+
+So ask for the Mac's chip, its macOS version and the exact words of the
+message before anything else.
+
 ### The layers underneath
 
 `release.sh` publishes nothing itself. It is the gate in front of

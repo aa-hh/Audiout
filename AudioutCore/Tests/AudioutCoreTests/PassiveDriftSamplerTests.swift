@@ -194,6 +194,30 @@ import Testing
         #expect(next == .merged(deviceUIDs: ["A", "B"], delayMs: delayMs)
                 || next == .observations([]))
     }
+
+    // Turns red if the `mergedWithinMs` closeness check is removed from `mergedArrival`, so a baseline claims a sole peak anywhere inside its search window.
+    @Test func aLonePeakNearOneSpeakerDoesNotMergeADistantOne() {
+        var sampler = Self.sampler([Self.bluetooth("A", 60), Self.bluetooth("B", 140)])
+        sampler.searchHalfWidthMs = 100
+        let first = Self.analyze(&sampler, delaysMs: [61])
+        guard case .observations(let heard) = first else {
+            Issue.record("expected observations, got \(first)")
+            return
+        }
+        #expect(heard.map(\.deviceUID) == ["A"])
+        #expect(abs((heard.first?.errorMs ?? 99) - 1) < 2)
+        #expect(heard.first?.isBestGuess == false)
+        #expect(sampler.baselines.first { $0.deviceUID == "B" }?.expectedDelayMs == 140,
+                "B was not heard, so its baseline stays put")
+        #expect(sampler.baselines.first { $0.deviceUID == "A" }?.expectedDelayMs == 60)
+        let second = Self.analyze(&sampler, delaysMs: [61, 140])
+        guard case .observations(let both) = second else {
+            Issue.record("expected observations, got \(second)")
+            return
+        }
+        #expect(Set(both.map(\.deviceUID)) == ["A", "B"])
+        #expect(abs(both.first { $0.deviceUID == "B" }?.errorMs ?? 99) < 2)
+    }
 }
 
 /// The tracker end to end: the retained program out of ``ReferenceAudioRing``,

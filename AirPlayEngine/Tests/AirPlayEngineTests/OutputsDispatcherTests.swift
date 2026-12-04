@@ -114,6 +114,40 @@ private let recordingCompletionCb: @convention(c) (
         .recordCompletion(callbackId: callbackId, deviceId: deviceId, state: state.rawValue)
 }
 
+/// Which sender a flush or callback reset reached. The fakes below are
+/// `@convention(c)` and cannot capture, so they record here; the suite is
+/// serialized, so one test owns it at a time.
+private final class SenderCallLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var calls: [String] = []
+
+    func record(_ call: String) {
+        lock.lock(); defer { lock.unlock() }
+        calls.append(call)
+    }
+
+    func take() -> [String] {
+        lock.lock(); defer { lock.unlock() }
+        defer { calls.removeAll() }
+        return calls
+    }
+}
+
+private let senderCallLog = SenderCallLog()
+
+private let fakeAirplayFlush: @convention(c) (UnsafeMutablePointer<output_device>?, Int32) -> Int32 = { _, _ in
+    senderCallLog.record("airplay.flush"); return 1
+}
+private let fakeRaopFlush: @convention(c) (UnsafeMutablePointer<output_device>?, Int32) -> Int32 = { _, _ in
+    senderCallLog.record("raop.flush"); return 1
+}
+private let fakeAirplayCbSet: @convention(c) (UnsafeMutablePointer<output_device>?, Int32) -> Void = { _, _ in
+    senderCallLog.record("airplay.cb_set")
+}
+private let fakeRaopCbSet: @convention(c) (UnsafeMutablePointer<output_device>?, Int32) -> Void = { _, _ in
+    senderCallLog.record("raop.cb_set")
+}
+
 // `shims/outputs.c`'s device/callback registry is process-global C state, so
 // this suite nests into the package's one `.serialized` parent (see
 // SerializedEngineStateSuite.swift). Do NOT repeat `.serialized` here.
@@ -450,6 +484,67 @@ extension SerializedEngineState {
         @Test func stopSessionIsLiveTrueWhenSessionIsSet() {
             let dev = makeDevice(id: 0xCAFE + 1, session: true)
             #expect(AirPlayEngine.stopSessionIsLive(dev))
+        }
+
+        // MARK: - Flush and callback reset reach the sender that owns the device
+        //
+        // The session pointer is opaque: an airplay_session for an AirPlay 2
+        // device, a raop_session for AirPlay 1. Only the owning sender may cast
+        // it. The real senders are swapped for recording fakes, which never
+        // touch the dummy session pointer.
+
+        private func withFakeSenders(_ body: () -> Void) {
+            let savedAirplay = (output_airplay.device_flush, output_airplay.device_cb_set)
+            let savedRaop = (output_raop.device_flush, output_raop.device_cb_set)
+            output_airplay.device_flush = fakeAirplayFlush
+            output_airplay.device_cb_set = fakeAirplayCbSet
+            output_raop.device_flush = fakeRaopFlush
+            output_raop.device_cb_set = fakeRaopCbSet
+            _ = senderCallLog.take()
+            defer {
+                (output_airplay.device_flush, output_airplay.device_cb_set) = savedAirplay
+                (output_raop.device_flush, output_raop.device_cb_set) = savedRaop
+            }
+            body()
+        }
+
+        /// The defect this turns red: `flushOutput` called the AirPlay 2 sender's
+        /// flush for every device, which read an AirPlay 1 speaker's raop_session
+        /// as an airplay_session and crashed in payload_make_flush (SIGSEGV,
+        /// 1.2.0 through 1.4.1).
+        @Test func flushReachesTheSenderThatOwnsTheDevice() {
+            let raop = addListing(id: 0xF1A1, type: OUTPUT_TYPE_RAOP)
+            let airplay = addListing(id: 0xF1A2, type: OUTPUT_TYPE_AIRPLAY)
+            raop.pointee.session = UnsafeMutableRawPointer(bitPattern: 0x1)
+            airplay.pointee.session = UnsafeMutableRawPointer(bitPattern: 0x1)
+            defer { raop.pointee.session = nil; airplay.pointee.session = nil }
+
+            withFakeSenders {
+                #expect(AirPlayEngine.issueFlush(raop, 3) == 1)
+                #expect(senderCallLog.take() == ["raop.flush"])
+                #expect(AirPlayEngine.issueFlush(airplay, 4) == 1)
+                #expect(senderCallLog.take() == ["airplay.flush"])
+            }
+        }
+
+        /// The defect this turns red: a timed-out op's cleanup reset the session
+        /// callback through the AirPlay 2 sender for every device, writing into
+        /// an AirPlay 1 speaker's raop_session as if it were an airplay_session.
+        @Test func callbackResetReachesTheSenderThatOwnsTheDevice() {
+            let raop = addListing(id: 0xF1A3, type: OUTPUT_TYPE_RAOP)
+            let idle = addListing(id: 0xF1A4, type: OUTPUT_TYPE_RAOP)
+            raop.pointee.session = UnsafeMutableRawPointer(bitPattern: 0x1)
+            defer { raop.pointee.session = nil }
+
+            withFakeSenders {
+                AirPlayEngine.clearSessionCallback(raop)
+                #expect(senderCallLog.take() == ["raop.cb_set"])
+                // No session: nothing to reset, and no sender is called.
+                AirPlayEngine.clearSessionCallback(idle)
+                #expect(senderCallLog.take().isEmpty)
+                #expect(AirPlayEngine.issueFlush(idle, 5) == 0)
+                #expect(senderCallLog.take().isEmpty)
+            }
         }
 
         // MARK: - A speaker advertising both AirPlay 2 and AirPlay 1

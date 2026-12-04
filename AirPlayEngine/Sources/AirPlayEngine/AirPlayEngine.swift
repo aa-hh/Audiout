@@ -1072,8 +1072,8 @@ public actor AirPlayEngine {
 
     /// Flush any buffered/in-flight audio for `id` and re-anchor the receiver's
     /// RTP position WITHOUT tearing down the RTSP session (AirPlay FLUSH). The
-    /// vendored `airplay_device_flush` (airplay.c:4294) sends an RTSP FLUSH via
-    /// `sequence_start(AIRPLAY_SEQ_FLUSH…)` and — unlike `device_stop` —
+    /// owning sender's flush (`airplay_device_flush` or `raop_device_flush`) sends
+    /// an RTSP FLUSH and — unlike `device_stop` —
     /// deliberately does NOT `session_cleanup`: the session stays STREAMING and
     /// the connection lives, only the playback timeline re-anchors.
     ///
@@ -1111,16 +1111,28 @@ public actor AirPlayEngine {
         // closure decide and report back whether a flush was truly issued.
         final class IssuedBox: @unchecked Sendable { var value = false }
         let issued = IssuedBox()
-        _ = try await startOp(id: id, serialize: true, onIssue: { issued.value = $0 > 0 }) { device, cbId in
-            // Same TOCTOU/NULL-session guard removeOutput uses: a receiver-side
-            // RTSP drop can NULL device->session before this closure runs on the
-            // engine thread. airplay_device_flush derefs session unconditionally, so
-            // short-circuit to a clean no-op (0). A non-STREAMING session also makes
-            // the vendored call return 0. `onIssue` records whether n > 0.
-            guard device.pointee.session != nil else { return 0 }
-            return output_airplay.device_flush?(device, cbId) ?? 0
-        }
+        _ = try await startOp(id: id, serialize: true, onIssue: { issued.value = $0 > 0 }, issue: Self.issueFlush)
         return issued.value
+    }
+
+    /// The flush `flushOutput` issues on the engine thread, extracted so a test
+    /// can call it: `startOp` swaps in `issueOverride` in headless test mode.
+    ///
+    /// Same TOCTOU/NULL-session guard removeOutput uses: a receiver-side RTSP
+    /// drop can NULL device->session before this runs on the engine thread, and
+    /// both senders' flush deref the session unconditionally, so a missing
+    /// session is a clean no-op (0). A non-STREAMING session also returns 0.
+    ///
+    /// It goes through `outputs_device_flush`, which picks the sender that owns
+    /// the device. Calling `output_airplay.device_flush` directly read an
+    /// AirPlay 1 speaker's `raop_session` as an `airplay_session`: the two keep
+    /// `state` at the same offset with the same STREAMING value, so the check
+    /// passed, and `payload_make_flush` then took a clock reading for the
+    /// master session's `rtp_session` pointer. That SIGSEGV is error-tracking
+    /// issue 01a10669 (1.2.0 through 1.4.1).
+    static func issueFlush(_ device: UnsafeMutablePointer<output_device>, _ cbId: Int32) -> Int32 {
+        guard device.pointee.session != nil else { return 0 }
+        return outputs_device_flush(device, cbId)
     }
 
     /// Set the volume on `id`. Maps onto AirPlay's volume model and calls
@@ -1804,10 +1816,8 @@ public actor AirPlayEngine {
     private nonisolated func scheduleSlotCleanup(callbackId: Int32, id: OutputID) {
         let cleanup: () -> Void = {
             outputs_callback_clear(callbackId)
-            if let device = outputs_device_get(id.rawValue),
-               device.pointee.session != nil,
-               let cbSet = output_airplay.device_cb_set {
-                cbSet(device, -1)
+            if let device = outputs_device_get(id.rawValue) {
+                Self.clearSessionCallback(device)
             }
         }
         if headlessFlag.load() {
@@ -1815,6 +1825,16 @@ public actor AirPlayEngine {
         } else {
             engineThreadHolder.current?.enqueue(cleanup, tracked: false)
         }
+    }
+
+    /// Resets a timed-out device's session `callback_id` through
+    /// `outputs_device_cb_set`, which picks the owning sender. Calling
+    /// `output_airplay.device_cb_set` directly wrote into an AirPlay 1
+    /// speaker's `raop_session` as if it were an `airplay_session` (see
+    /// `issueFlush`). No-op without a live session.
+    static func clearSessionCallback(_ device: UnsafeMutablePointer<output_device>) {
+        guard device.pointee.session != nil else { return }
+        outputs_device_cb_set(device, -1)
     }
 
     /// A no-op C status callback handed to outputs_callback_add. The async result

@@ -28,8 +28,9 @@ at once, in sync, with a fader for each speaker and each app.
 
 ## What it does
 
-Outside Apple's Music and TV apps, macOS sends audio to one output at a time,
-unless you build a static aggregate device by hand. Audiout takes the sound
+Outside Apple's own Music and TV apps, macOS will only send audio to one output
+at a time, unless you want to spend time fiddling with static aggregate devices.
+Audiout takes the sound
 leaving your Mac and plays it on every AirPlay, Bluetooth and Chromecast speaker
 you pick, in sync. Each speaker gets its own fader and mute, and Main Audio sits
 over all of them as a ceiling. AirPlay speakers get Apple Lossless.
@@ -39,8 +40,8 @@ Scenes, Speakers and Settings.
 
 ### Send one app somewhere else
 
-Each app you add under App Routing gets its own fader and its own output. Spotify can
-play in the kitchen while a call stays on your laptop. Chrome has no volume
+Each app you add under App Routing gets its own fader and its own output.
+Spotify can play in the kitchen while a call stays on your laptop. Chrome has no volume
 control, so Audiout gives it one.
 
 <p align="center">
@@ -49,8 +50,9 @@ control, so Audiout gives it one.
 
 ### Save speakers as scenes
 
-A scene is a set of speakers you saved under a name. Set them up on the Scenes
-tab, then pick one as Main Audio's output in the Mixer and those speakers play.
+A scene is a set of speakers saved under a name: Downstairs, Party, Whole House.
+Set them up once on the Scenes tab. After that, pick one as Main Audio's output
+in the Mixer and those speakers play.
 
 <p align="center">
 <img src="docs/media/scenes.png" alt="The Scenes tab with three scenes: Downstairs with 2 speakers, Party with 3 and Whole House with 7. Party is selected, with Bedroom HomePod, Kitchen and Sonos Move ticked." width="480">
@@ -58,7 +60,7 @@ tab, then pick one as Main Audio's output in the Mixer and those speakers play.
 
 ### Bring a Bluetooth speaker into line
 
-A Bluetooth speaker plays behind the rest of the house. Your Mac's microphone,
+A Bluetooth speaker plays later than the rest of the house. Your Mac's microphone,
 or your iPhone's, times the gap, and Audiout corrects it. You can also align a
 speaker by ear. Audiout plays a click on it and on a second speaker about fifteen
 times, you say which came first each time, and it narrows in on the offset.
@@ -114,17 +116,19 @@ supported and it always will be.
 
 ## Audiout Remote for iPhone
 
-Audiout Remote mirrors the Mac fader for fader, so you can set each speaker's
-volume, route apps and switch scenes from wherever you're standing. It also measures a Bluetooth
-speaker that plays behind. The Mac plays a test sound on that speaker and on a
-reference speaker, the phone's microphone times the gap, and the Mac corrects it.
-Only that timing goes to the Mac, never the sound.
+Audiout Remote mirrors the Mac fader for fader. Set each speaker's volume, send
+an app to another room, or mute the whole house from wherever you're standing.
+
+It also fixes a Bluetooth speaker that plays late. The Mac plays a test sound on
+that speaker and on a reference speaker, the phone's microphone times the gap,
+and the Mac corrects it. Only that timing goes to the Mac, never the sound.
 
 It is free on the App Store, included with Audiout for Mac, and you allow it on
 your Mac once. There's no account and no sign-in. The phone finds your Mac on the
 same Wi-Fi, and the first time it connects, the Mac and the phone both show a
 six-digit code. If they match, click Allow on the Mac. After that the phone
-connects on its own, and there's no limit on how many phones you allow.
+connects on its own. There's no per-seat limit: put it on every phone in the
+house.
 
 If you already bought Audiout, there is nothing to pay in the app. You can also
 buy the Mac licence inside it, through Apple.

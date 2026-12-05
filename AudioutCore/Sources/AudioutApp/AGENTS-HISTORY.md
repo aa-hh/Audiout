@@ -183,3 +183,10 @@ completion persists in `AppSettings.hasCompletedSetup`.
 has a Dock icon and a menu bar and shows in ⌘-Tab and Force Quit (owner's
 call). The "No main menu" rule above is stale: `installMainMenu()` builds the
 Audiout, File, Edit and Window menus.
+
+2026-12-04: the app looks for an update on every launch, not only once
+Sparkle's one-day interval has passed (owner's call), so a fix reaches anyone
+who opens the app. `installUpdatesAndLicence()` calls
+`checkForUpdatesInBackground()` once, after `applyLicenseState()` sets the
+feed's authorization header, and only when `automaticallyChecksForUpdates` is
+true. Copies on 1.4.3 and earlier keep the daily check.

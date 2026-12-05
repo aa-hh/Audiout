@@ -1064,6 +1064,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
             self?.licenseProofRefresher?.start()
         }
         applyLicenseState()
+
+        // Look for an update on every launch (owner's call, 2026-12-04).
+        // Sparkle alone checks only once its one-day interval has passed, so a
+        // fix reached someone who reopened the app within a day of the last
+        // check only on the next day. After `applyLicenseState()`, because the
+        // feed needs its authorization header. `automaticallyChecksForUpdates`
+        // is false until the user answers Sparkle's permission prompt and
+        // whenever they turn checks off, so both stay quiet; a version they
+        // chose to skip stays skipped. Sparkle's header asks for exactly this
+        // shape: called once, in the same main-thread pass that started the
+        // updater, never later, or it fights Sparkle's own scheduler.
+        if let updater = updaterController?.updater, updater.automaticallyChecksForUpdates {
+            updater.checkForUpdatesInBackground()
+        }
+
         localPrice.fetchOnce { [weak self] price in
             self?.popoverController?.setLocalPrice(price)
             self?.licenseGateController?.setLocalPrice(price)

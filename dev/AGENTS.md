@@ -27,3 +27,4 @@ It ships nothing.
 - `listening/` → unattended Bluetooth listening-night driver, scheduler and results summary.
 - `notes/` → research briefs; per-file index in AGENTS-HISTORY.md
 - `README.md` → setup and rationale for the mock, fake-speaker and native backends.
+- `soak/` → microphone check that a speaker group played without dropouts or lost sync.

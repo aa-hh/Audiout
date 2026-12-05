@@ -21,6 +21,7 @@
 #   - possibly its own Application Support / Caches / saved-state directories
 #   - a listening night still running (dev/listening) and its scripts, never
 #     its results/ recordings
+#   - a soak-test stand-in speaker still announced on the network (dev/soak)
 #
 # It also removes two things that are nobody's build residue but everybody's
 # problem: USER LAUNCH AGENTS under either product name (the shipping app
@@ -538,6 +539,24 @@ if [ -f "$night_dir/unattended-night.sh" ]; then
   if [ "$APPLY" -eq 1 ]; then
     find "$night_dir" -maxdepth 1 -type f -delete
     rmdir "$night_dir" 2>/dev/null || true
+    removed_anything=1
+  fi
+fi
+echo
+
+# ----------------------------------------------------------------------------
+# The speaker soak test's stand-in speaker (dev/soak/runner/standin.sh): a
+# dns-sd process announcing "Race Test" on the network. It runs until killed,
+# so a test that never ran `standin.sh all stop` leaves a fake speaker listed
+# in every AirPlay picker on the network.
+echo "==> Soak-test stand-in speaker announcements"
+standin_pids="$(pgrep -f 'dns-sd -P .*Race Test' || true)"
+if [ -z "$standin_pids" ]; then
+  echo "    none running"
+else
+  echo "    pids: $(echo $standin_pids | tr '\n' ' ')"
+  if [ "$APPLY" -eq 1 ]; then
+    kill $standin_pids 2>/dev/null || true
     removed_anything=1
   fi
 fi

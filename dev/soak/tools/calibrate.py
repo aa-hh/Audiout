@@ -272,6 +272,11 @@ def check_sidecar(path):
         raise Fail(f"recording is lossy: {len(m['gaps'])} gaps listed in {side}")
     if m.get("overflows"):
         raise Fail(f"recording is lossy: {len(m['overflows'])} input overflows listed in {side}")
+    if m.get("config_changes"):
+        raise Fail(f"recording is lossy: the audio hardware changed {len(m['config_changes'])} times per {side}")
+    if "device_clock_span_frames" in m and m.get("frames") != m["device_clock_span_frames"]:
+        raise Fail(f"recording is lossy: {m.get('frames')} frames captured but the device clock spans "
+                   f"{m['device_clock_span_frames']} per {side}")
     r = m.get("ratio")
     if r is not None and abs(r - 1) > 0.001 + 2 * 4096 / max(m.get("expected_frames_from_wallclock", 1), 1):
         raise Fail(f"recording is lossy: captured {m.get('frames')} frames but the wall clock implies "

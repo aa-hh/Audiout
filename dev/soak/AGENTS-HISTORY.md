@@ -57,3 +57,4 @@ Append-only. Holds the traps found during the speaker reliability job of 27 Nove
 - In zsh write `${VAR}:path` for remote paths.
 - Analysis needs about 1.4 GB of temporary disk per recorded hour, and that Mac had 15 GB free on 2026-12-04.
 - `soak.sh analyze` copies `tools/` there on every start so the two copies cannot differ.
+- Each `soak.sh analyze` start copies the code into its own `tmp/tools-<checksum>/` folder there, because one shared `tools/` folder let a later start replace code an earlier queue's jobs were still running.

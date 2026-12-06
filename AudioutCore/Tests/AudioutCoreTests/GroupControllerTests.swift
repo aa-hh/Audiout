@@ -1979,6 +1979,33 @@ import Testing
         #expect(backend.gainWrites.last?.group == 42, "the pushed gain reflects the NEW target's group stage")
     }
 
+    // Turns red if `saveGroup` stops re-pushing the master gain when the active group's `masterVolume` changes.
+    @Test func savingTheActiveGroupWithANewMasterVolumeRepushesTheGain() async throws {
+        let (controller, backend) = try await makeRecordingController()
+        try controller.saveGroup(Group(id: "g1", name: "Live", memberIDs: ["office"], memberVolumes: [:],
+                                       masterVolume: 100))
+        controller.setMainOut(.group(id: "g1"))
+        backend.reset()
+
+        try controller.saveGroup(Group(id: "g1", name: "Live", memberIDs: ["office"], memberVolumes: [:],
+                                       masterVolume: 30))
+        #expect(backend.gainWrites.count == 1)
+        #expect(backend.gainWrites.last?.group == 30)
+        #expect(backend.gainWrites.last?.mirrorToSystemVolume == false)
+        #expect(backend.outputSetWrites.isEmpty)
+
+        backend.reset()
+        try controller.saveGroup(Group(id: "g1", name: "Live", memberIDs: ["office", "sonos-move"],
+                                       memberVolumes: [:], masterVolume: 60))
+        #expect(backend.callOrder == ["gain", "outputSet"])
+        #expect(backend.gainWrites.last?.group == 60)
+
+        backend.reset()
+        try controller.saveGroup(Group(id: "g1", name: "Renamed", memberIDs: ["office", "sonos-move"],
+                                       memberVolumes: [:], masterVolume: 60))
+        #expect(backend.gainWrites.isEmpty)
+    }
+
     // MARK: onStateDidChange — change hook (T2, PLAN-COMPANION-APP.md)
 
     @Test func setDeviceSelectedFiresOnStateDidChangeOnRealChange() async throws {

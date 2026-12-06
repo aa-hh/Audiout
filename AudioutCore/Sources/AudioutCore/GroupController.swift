@@ -860,7 +860,13 @@ public final class GroupController {
             updated.append(group)
         }
         try store.save(updated)
+        let gainBefore = groupGain
         groups = updated
+        // The save can change the active group's gain stage; push it before `setOutputSet` for the
+        // same reason `setMainOut` pushes before routing.
+        if groupGain != gainBefore {
+            pushMasterGain(mirrorToSystemVolume: false)
+        }
         // Only a membership change re-routes the ACTIVE scene: `setOutputSet` probes permissions and
         // ends a handoff to macOS even when nothing changed, so a rename must not call it.
         // `activateGroup` is deliberately not used because it clears mute bookkeeping and replays

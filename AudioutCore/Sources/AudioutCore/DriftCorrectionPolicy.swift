@@ -20,6 +20,8 @@ import Foundation
 /// - When the program falls silent part-way through a slew, call
 ///   `programBecameSilent(appliedSoFarMs:)` with how much of each slew has
 ///   landed; the remainder comes back as an immediate in-gap move.
+/// - When a slew finishes on its own, call `slewLanded(_:correctionMs:)` for
+///   that device with the correction amount its finished slew was started with.
 /// - `.scheduleVerify` means those devices' attribution was a guess: keep
 ///   sampling them and feed the next window straight back in. This policy
 ///   reads that window as the verify. Under ``VerifyMode/verifyBeforeApply``
@@ -334,6 +336,17 @@ public struct DriftCorrectionPolicy: Sendable {
                                                placement: .inGap, notify: false)))
         }
         return actions
+    }
+
+    /// The caller's slew for this device has put its whole correction in, so a
+    /// later `programBecameSilent` has nothing left to land for it.
+    /// `correctionMs` is the amount that slew was started with: a later window
+    /// may already have replaced the outstanding correction with a new one
+    /// that has not started moving, and that one must stay a slew.
+    public mutating func slewLanded(_ deviceUID: String, correctionMs: Double) {
+        guard let pending = outstanding[deviceUID], pending.placement == .slew,
+              pending.correctionMs == correctionMs else { return }
+        outstanding[deviceUID]?.placement = .inGap
     }
 
     /// A device that has just resolved or been corrected on its own can no

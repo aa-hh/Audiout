@@ -65,6 +65,13 @@ import Foundation
         case refused(String)
     }
 
+    /// What a measurement report finds on its target.
+    public enum ProbeReport: Sendable, Equatable {
+        case noProbe
+        case taken(UUID)
+        case refused(String)
+    }
+
     private var entries: [String: Entry] = [:]
     /// Which A/B receipt run a target is on. A receipt ends on the backend's
     /// own four-second clock and reports nothing, so the executable schedules
@@ -187,13 +194,18 @@ import Foundation
         return true
     }
 
-    /// Take the probe owner for a measurement report and return the phone to
-    /// address the result to. Leaves any other kind — an audition especially —
-    /// exactly where it is.
-    public func takeProbeForReport(targetID: String) -> UUID? {
-        guard let current = entries[targetID], current.kind == .probe else { return nil }
+    /// A measurement report finds one of three things. No probe owner (none,
+    /// or another kind — an audition especially): `.noProbe`, nothing touched.
+    /// A probe owned by the reporting client: the owner is removed and
+    /// `.taken` names the phone to address the result to. A probe owned by
+    /// anyone else, or a report with no client: `.refused`, owner untouched.
+    public func takeProbeForReport(targetID: String, clientID: UUID?) -> ProbeReport {
+        guard let current = entries[targetID], current.kind == .probe else { return .noProbe }
+        guard let clientID, current.clientID == clientID else {
+            return .refused("Another phone is using these speaker clicks.")
+        }
         entries.removeValue(forKey: targetID)
-        return current.clientID
+        return .taken(current.clientID)
     }
 
     /// The phone asked to stop its own audition. Records that cleanup is

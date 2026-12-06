@@ -743,6 +743,15 @@ import AudioutProtocol
         #expect(!ctx.groupController.groups.contains { $0.name == "B" })
     }
 
+    /// Turns red if `groupShapeRefusal` stops refusing a member list that repeats an id (without the guard the process traps in `GroupController.createGroup`).
+    @Test func createGroupRepeatedMemberIsRefused() async throws {
+        let ctx = try await makeContext()
+        let result = ctx.dispatcher.execute(.createGroup(name: "B", memberIDs: ["office", "office"], iconSymbolName: nil))
+        #expect(!result.applied)
+        #expect(result.refusalReason == "That scene names a speaker twice.")
+        #expect(ctx.groupController.groups.isEmpty)
+    }
+
     // MARK: updateGroup — trust-boundary validation (findings 1, 4, 5, 7)
 
     @Test func updateGroupUnknownIDIsRefused() async throws {
@@ -784,6 +793,17 @@ import AudioutProtocol
                                memberVolumes: [:], isMuted: false)
         let result = ctx.dispatcher.execute(.updateGroup(state))
         #expect(!result.applied)
+        #expect(ctx.groupController.groups.first { $0.id == "g1" }?.memberIDs == ["office"])
+    }
+
+    /// Turns red if `groupShapeRefusal` stops refusing a member list that repeats an id (without the guard the duplicate persists and traps the next snapshot build).
+    @Test func updateGroupRepeatedMemberIsRefused() async throws {
+        let ctx = try await makeContext()
+        try ctx.groupController.saveGroup(Group(id: "g1", name: "Pair", memberIDs: ["office"], memberVolumes: [:]))
+        let state = GroupState(id: "g1", name: "Pair", memberIDs: ["office", "office"], memberVolumes: [:], isMuted: false)
+        let result = ctx.dispatcher.execute(.updateGroup(state))
+        #expect(!result.applied)
+        #expect(result.refusalReason == "That scene names a speaker twice.")
         #expect(ctx.groupController.groups.first { $0.id == "g1" }?.memberIDs == ["office"])
     }
 

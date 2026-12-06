@@ -177,10 +177,13 @@ public struct DriftCorrectionPolicy: Sendable {
                     // This window read the device onto another member's peak,
                     // so the first attribution was the wrong way round. The
                     // fresh errors are what to move by, and they are no longer
-                    // guesses: a further miss is ordinary drift.
+                    // guesses: a further miss is ordinary drift. A member whose
+                    // fresh error is under the ignore line is left out of the
+                    // batch and resolves as below threshold in its own iteration.
                     let corrections = observations
                         .filter { reattributed.contains($0.deviceUID) }
                         .filter { !actedThisWindow.contains($0.deviceUID) }
+                        .filter { abs($0.errorMs) >= Self.ignoreBelowMs }
                         .map { correction(for: $0, programIsSilent: programIsSilent) }
                     for correction in corrections {
                         held[correction.deviceUID] = nil

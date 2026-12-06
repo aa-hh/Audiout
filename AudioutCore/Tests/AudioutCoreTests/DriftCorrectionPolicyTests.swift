@@ -309,6 +309,30 @@ import Testing
             .init(deviceUID: "b", ms: 25, placement: .inGap, notify: false)])])
     }
 
+    // Turns red if the reattributed swap batch in decide stops leaving out a
+    // member whose fresh error is under the ignore line, in either observation
+    // order.
+    @Test func aHeldGuessThatWentQuietIsNotMovedByItsNeighboursSwap() {
+        let first = [observation("a", 30, guess: true), observation("b", 10.5, guess: true)]
+        var aFirst = DriftCorrectionPolicy()
+        _ = aFirst.decide(first, programIsSilent: false)
+        let one = aFirst.decide([observation("a", 9.5, t: 1), observation("b", 30, t: 1)],
+                                programIsSilent: false)
+        #expect(one == [.ignore(deviceUID: "a", reason: .belowThreshold),
+                        .correct(.init(deviceUID: "b", ms: 30, placement: .slew, notify: false))])
+        #expect(aFirst.isAwaitingConfirmation("a") == false)
+        #expect(aFirst.isAwaitingConfirmation("b") == true)
+
+        var bFirst = DriftCorrectionPolicy()
+        _ = bFirst.decide(first, programIsSilent: false)
+        let two = bFirst.decide([observation("b", 30, t: 1), observation("a", 9.5, t: 1)],
+                                programIsSilent: false)
+        #expect(two == [.correct(.init(deviceUID: "b", ms: 30, placement: .slew, notify: false)),
+                        .ignore(deviceUID: "a", reason: .belowThreshold)])
+        #expect(bFirst.isAwaitingConfirmation("a") == false)
+        #expect(bFirst.isAwaitingConfirmation("b") == true)
+    }
+
     // Turns red if a held guess whose error has gone away is applied anyway.
     // Nothing was moved, so nothing corrected it and there is nothing left to
     // correct.

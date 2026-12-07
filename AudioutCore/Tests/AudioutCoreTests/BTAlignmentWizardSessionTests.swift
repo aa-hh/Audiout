@@ -711,6 +711,33 @@ private func proposalValue(_ session: BTAlignmentWizardSession) -> Double? {
         #expect(recorder.ticks == [false], "no audio on a closed sheet")
     }
 
+    /// Swapping the reference to a same-fan-out speaker while the mic prompt
+    /// is still up leaves no probe the host can run (`pairSoundsDiffer` is
+    /// false). The grant must then open the by-ear questions, not a listening
+    /// screen nothing will ever end. Turns red if `start()`'s grant path stops
+    /// re-checking `listeningIsPossible` before it opens `.listening`.
+    @Test func aReferenceSwapDuringThePromptThatSilencesTheProbeOpensTheQuestions() {
+        let recorder = Recorder()
+        let session = recorder.makeSession(targetIsBluetooth: true)
+        var proceed: ((Bool) -> Void)?
+        session.requestListening = { proceed = $0 }
+        session.start()
+        #expect(session.screen == .intro, "still waiting on the mic")
+
+        session.setReference(.init(id: "jbl", name: "JBL Flip", isBluetooth: true))
+        #expect(!session.pairSoundsDiffer)
+        proceed?(true)
+
+        guard case .question = session.screen else {
+            Issue.record("expected the questions, got \(session.screen)")
+            return
+        }
+        #expect(session.micAttempts == 0)
+        #expect(!session.micRefused)
+        #expect(recorder.ticks == [true])
+        session.cancel()
+    }
+
     /// A rejected measurement listens ONCE more, then falls to the questions —
     /// it neither dropped straight to the questions nor ran the mic a third
     /// time. Reddens if `rejectProposal` stops re-listening on a measured

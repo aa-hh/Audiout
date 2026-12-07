@@ -813,6 +813,33 @@ import AudioutProtocol
                 "offline member keeps its last-known name; live name wins; unnamed member is absent")
     }
 
+    /// A persisted group can list one member id twice. Turns red if memberNames
+    /// is built with Dictionary(uniqueKeysWithValues:): the repeated key traps
+    /// and the process dies.
+    @Test func groupMemberNamesTolerateARepeatedMemberID() async throws {
+        let backend = try await makeBackend()
+        let controller = makeGroupController(backend: backend)
+        let appRouting = makeAppRouting()
+
+        try controller.saveGroup(Group(
+            id: "g1", name: "Group 1",
+            memberIDs: ["dev-a", "dev-a"], memberVolumes: [:]))
+
+        let snapshot = CompanionSnapshotBuilder.build(
+            devices: backend.devices, groupController: controller, appRouting: appRouting,
+            excludedBundleIDs: noExcludedBundleIDs, iconFor: iconFor, addableApps: noAddableApps,
+            runningRouted: noRunningRouted, liveRoutedAppNames: noLiveRoutedAppNames,
+            localFallbackActive: false, takeoverStatus: nil,
+            knownDeviceNames: ["dev-a": "Kitchen"],
+            serverName: defaultServerName,
+            connectVolume: defaultConnectVolume, connectVolumeMin: defaultConnectVolumeMin,
+            connectVolumeMax: defaultConnectVolumeMax, startBufferMs: defaultStartBufferMs,
+            startBufferOptionsMs: defaultStartBufferOptionsMs
+        )
+        let group = try #require(snapshot.groups.first { $0.id == "g1" })
+        #expect(group.memberNames == ["dev-a": "Kitchen"])
+    }
+
     // MARK: The Bluetooth clock verdict
 
     /// The Mac publishes a verdict and no number: `clockState` and `source`

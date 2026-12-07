@@ -448,7 +448,9 @@ public final class BTAlignmentWizardSession {
             self.startPending = false
             Analytics.capture("bt_sync:mic_permission_answered", ["granted": granted ? "true" : "false"])
             self.micRefused = !granted
-            self.beginRun(listening: granted)
+            // The reference can be swapped while the prompt is up, and a pair
+            // on one transport has no probe the host will run.
+            self.beginRun(listening: granted && self.listeningIsPossible)
         }
     }
 

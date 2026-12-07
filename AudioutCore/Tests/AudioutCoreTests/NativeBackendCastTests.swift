@@ -75,11 +75,17 @@ import CoreAudio
         /// CAST-SYNC: every by-ear offset written onto the live feed, in order.
         var castUserOffsets: [(ms: Int, id: String)] { lock.withLock { _castUserOffsets } }
         private var _castUserOffsets: [(ms: Int, id: String)] = []
+        /// CAST-SYNC: every room-delay share pushed onto a live feed, in order.
+        var castRoomDelays: [(ms: Int, id: String)] { lock.withLock { _castRoomDelays } }
+        private var _castRoomDelays: [(ms: Int, id: String)] = []
 
         func setDevices(_ records: [CastDeviceRecord]) { lock.withLock { _deviceSets.append(records) } }
         func setLevel(_ level: Double, forDevice id: String) { lock.withLock { _levels.append((level, id)) } }
         func setCastUserOffsetMs(_ ms: Int, forDeviceID id: String) {
             lock.withLock { _castUserOffsets.append((ms, id)) }
+        }
+        func setCastRoomDelayMs(_ ms: Int, forDeviceID id: String) {
+            lock.withLock { _castRoomDelays.append((ms, id)) }
         }
         func retry(deviceID: String) { lock.withLock { _retries.append(deviceID) } }
         func stopAll() { lock.withLock { _stopAllCount += 1 } }
@@ -869,6 +875,36 @@ import CoreAudio
         drainQueues(rig.backend)
         #expect(rig.capture.preDelayMs.count == published, "got \(rig.capture.preDelayMs)")
         #expect(rig.backend.localSinkReferenceDelayMs() == CastRoomDelay.defaultLeadMs)
+    }
+
+    /// A receiver that settles below the term and then raises the term itself
+    /// has nothing left to wait for, so its feed is told 0 rather than left at
+    /// the earlier remainder. Turns red if the backend leaves the earlier
+    /// remainder on the feed when `room − settledLead` is zero or below.
+    @Test func aReceiverThatRaisesTheTermDropsItsOwnFeedDelay() {
+        let id = Self.record.id
+        let n = CastRoomDelay.settleSampleCount
+        let (rig, ap) = castRoom()
+        rig.backend.setOutputSet([ap.id, id])
+        waitFor { rig.backend.localSinkReferenceDelayMs() == CastRoomDelay.defaultLeadMs }
+
+        rig.manager.fireLead(id: id, leadMs: 5_916, count: n)
+        waitFor { rig.backend.localSinkReferenceDelayMs() == 5_916 }
+
+        rig.backend.setOutputSet([ap.id])
+        waitFor { rig.capture.preDelayMs.last == 0 }
+
+        rig.backend.setOutputSet([ap.id, id])
+        waitFor { rig.backend.localSinkReferenceDelayMs() == 5_916 }
+
+        rig.manager.fireLead(id: id, leadMs: 5_462, count: n)
+        waitFor { rig.manager.castRoomDelays.last(where: { $0.id == id })?.ms == 454 }
+
+        rig.manager.fireLead(id: id, leadMs: 6_100, count: n)
+        waitFor { rig.backend.localSinkReferenceDelayMs() == 6_100 }
+        drainQueues(rig.backend)
+        #expect(rig.manager.castRoomDelays.last(where: { $0.id == id })?.ms == 0,
+                "got \(rig.manager.castRoomDelays)")
     }
 
     /// A receiver that fails stops holding the room back — the others must not

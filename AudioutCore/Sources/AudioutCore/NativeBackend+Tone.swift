@@ -993,19 +993,18 @@ extension NativeBackend {
         // is a few tens of ms; for a SECOND, faster receiver it is seconds, and
         // it is the whole reason this leg exists.
         //
-        // Three receivers are deliberately skipped, and in every case the point
-        // is that no delay line gets allocated: one still settling has no
-        // trustworthy lead to subtract, one refused for exceeding `R_max` plays
-        // unsynced by policy, and one whose remainder is zero already meets the
-        // room. `setCastRoomDelayMs` hops to the manager's own queue, so this
-        // stays a plain call from `stateQueue`.
+        // Two receivers are skipped: one still settling has no trustworthy lead
+        // to subtract, and one refused for exceeding `R_max` plays unsynced by
+        // policy. A receiver whose remainder is zero or below is told 0: it may
+        // be carrying a positive delay from an earlier, lower settle, and 0
+        // shortens that line, while a feed that never had a line gets none
+        // allocated. `setCastRoomDelayMs` hops to the manager's own queue, so
+        // this stays a plain call from `stateQueue`.
         let room = roomDelayLocked()
         let refusedIDs = castRoomDelay.refusedIDs
         for id in castSelectedIDs where !refusedIDs.contains(id) {
             guard let settled = castRoomDelay.settledLeadMs(forID: id) else { continue }
-            let remainder = room - settled
-            guard remainder > 0 else { continue }
-            castOutputManager?.setCastRoomDelayMs(remainder, forDeviceID: id)
+            castOutputManager?.setCastRoomDelayMs(Swift.max(0, room - settled), forDeviceID: id)
         }
     }
 

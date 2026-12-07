@@ -141,6 +141,52 @@ extension SerializedSharedState {
             #expect(captured.events().isEmpty)
         }
 
+        // Turns red if `capture` holds events while the user has opted out, so a later opt-in sends what happened during the opt-out.
+        @Test func eventsCapturedAfterAnOptOutAreNeverSentByALaterOptIn() {
+            let captured = Captured()
+            Analytics.install(Analytics.Sink(capture: { name, props in
+                captured.append(name, props)
+            }, captureError: { _, _ in }, consentChanged: { _ in }), consent: false)
+            defer { Analytics.install(nil, consent: false) }
+
+            Analytics.setConsent(true)
+            Analytics.setConsent(false)
+            Analytics.capture("while_opted_out")
+            Analytics.setConsent(true)
+
+            #expect(captured.events().isEmpty)
+        }
+
+        // Turns red if `install` stops taking `asked` into account, so an install that already declined holds events again.
+        @Test func anInstallThatAlreadyDeclinedHoldsNothing() {
+            let captured = Captured()
+            Analytics.install(Analytics.Sink(capture: { name, props in
+                captured.append(name, props)
+            }, captureError: { _, _ in }, consentChanged: { _ in }), consent: false, asked: true)
+            defer { Analytics.install(nil, consent: false) }
+
+            Analytics.capture("since_launch")
+            Analytics.setConsent(true)
+
+            #expect(captured.events().isEmpty)
+        }
+
+        // Turns red if `setConsent(_, asked: false)` drops the buffer or stops holding, so the licence re-sync wipes first-run events again.
+        @Test func aLicenceResyncOnAnUnaskedInstallKeepsHolding() {
+            let captured = Captured()
+            Analytics.install(Analytics.Sink(capture: { name, props in
+                captured.append(name, props)
+            }, captureError: { _, _ in }, consentChanged: { _ in }), consent: true)
+            defer { Analytics.install(nil, consent: false) }
+
+            Analytics.setConsent(false, asked: false)
+            Analytics.capture("held")
+            Analytics.setConsent(false, asked: false)
+            Analytics.setConsent(true)
+
+            #expect(captured.events().map(\.0) == ["held"])
+        }
+
         /// `captureError` carries the same consent gate as `capture` — an
         /// opted-out user's failures must not reach PostHog error tracking
         /// through the back door the crash reporter opened.

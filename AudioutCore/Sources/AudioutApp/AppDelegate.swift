@@ -170,7 +170,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
             captureAt: { PostHogSDK.shared.capture($0, properties: $1, timestamp: $2) },
             captureStructured: { PostHogSDK.shared.capture($0, properties: $1.mapValues { $0 as Any }) },
             anonymousID: { PostHogSDK.shared.getDistinctId() }
-        ), consent: settings.telemetryEnabled)
+        ), consent: settings.telemetryEnabled, asked: settings.telemetryAsked)
         if settings.telemetryEnabled { Self.captureCoarseLocationOnce() }
     }
 
@@ -3030,8 +3030,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
             // The licence answer is what moves consent: a paid key landing on an
             // install that has never been asked turns collection off here, and a
             // trial keeps its default-on across every answer. Safe to call every
-            // time — `setConsent` ignores an unchanged value.
-            Analytics.setConsent(settings.telemetryEnabled)
+            // time — `setConsent` ignores an unchanged value. This is a re-sync,
+            // not the user's answer, so on an unasked install it keeps the held events.
+            Analytics.setConsent(settings.telemetryEnabled, asked: settings.telemetryAsked)
         }
         trialSurveyFetcher.refresh(analyticsAvailable: analyticsAvailable)
     }

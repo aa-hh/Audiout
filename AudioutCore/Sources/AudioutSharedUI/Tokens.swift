@@ -986,21 +986,20 @@ public enum Tokens {
             }
         }
 
-        /// The empty part of the volume HUD's track (`VolumeHUDPanel`): white
-        /// at 0.18 in dark, black at 0.55 in light — dark on light glass on
-        /// purpose, because a light empty track next to `gold` cannot reach
-        /// 3:1. CONTRAST RATIONALE (estimated against the HUD's glass, not
-        /// measured on device; floor 3:1 non-text for `gold` fill against
-        /// it): about 3.5:1 dark, 3.7:1 light. The track's own edge against
-        /// the glass is not the floor — the tick scale under it marks the
-        /// range. Increase Contrast steps alpha to 0.30 dark and 0.70 light,
-        /// widening the gold-to-track step.
+        /// The empty part of the volume HUD's track (`VolumeHUDPanel`), a
+        /// faint tint of the label colour: white at 0.18 in dark, black at
+        /// 0.12 in light. CONTRAST RATIONALE (estimated against the HUD's
+        /// glass, not measured on device; floor 3:1 non-text for the
+        /// `labelColor` fill against this track): about 5.0:1 dark, 9.8:1
+        /// light. The track's own edge against the glass is not the floor —
+        /// the fill end is what has to read. Increase Contrast steps alpha to
+        /// 0.30 dark and 0.22 light.
         public static var hudTrackEmpty: NSColor {
             NSColor(name: NSColor.Name("WarmSignal.hudTrackEmpty")) { appearance in
                 let increaseContrast = Tokens.test_increaseContrastOverride ?? NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
                 return appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
                     ? NSColor.white.withAlphaComponent(increaseContrast ? 0.30 : 0.18)
-                    : NSColor.black.withAlphaComponent(increaseContrast ? 0.70 : 0.55)
+                    : NSColor.black.withAlphaComponent(increaseContrast ? 0.22 : 0.12)
             }
         }
 

@@ -1742,12 +1742,19 @@ pressable.
 Shown when Audiout takes a volume key the system HUD can't answer. 290 × 62 pt,
 corner radius 20: system glass on macOS 26+, `.hudWindow` blur on 14–15. Top
 row: "Main Out" left, the level ("50%", monospaced digits) right, both 13 pt
-semibold. Under it a 4 pt capsule track between a `speaker.fill` and a
-`speaker.wave.3.fill` glyph: `gold` fill on a track (`hudTrackEmpty`) that stays dark in both
-appearances, over a 17-tick scale (one per step, long ticks at 0, 50 and
-100 %) whose reached ticks go gold too. Muted swaps in `speaker.slash.fill`,
-dims the number and greys the fill at the level unmuting returns to. While
-it is up, a level change slides the fill end over 0.12 s ease-out.
+semibold. Under it a 5 pt capsule track between a `speaker.fill` and a
+`speaker.wave.3.fill` glyph, filled in `labelColor` over `hudTrackEmpty` (a
+faint label tint). No gold and no outline: the window draws no shadow, since
+AppKit's shadow on the clear borderless window showed as a hard dark rim.
+Under the track, 1.5 × 4 pt marks (one per step) show only near the fill end
+in `secondaryLabelColor`, weighted by distance from it: full at the fill end,
+half one step away, a quarter at two, 0.10 at three, gone past 3.5. Muted
+swaps in `speaker.slash.fill`, draws the number in `secondaryLabelColor` and
+the fill in `tertiaryLabelColor` at the level unmuting returns to, with no
+marks. While it is up, a level change moves the fill end on a critically
+damped spring (stiffness 2500, damping 100, about 120 ms), starting from the
+position drawn at that moment so a held key retargets it; the marks follow
+the fill and the number changes at once.
 
 ## Motion
 
@@ -1793,7 +1800,7 @@ per job, and are not shared:
 Elsewhere: the row's gold attention flash is 0.5 s; the icon well's badge
 fades over 0.12 s; the Equalizer heading flips as described under Speakers
 Sidebar and Pages; the Overview's placeholders and number fade are under
-Layout; the volume HUD fades over 0.25 s and slides its fill over 0.12 s on
+Layout; the volume HUD fades over 0.25 s and springs its fill (about 120 ms) on
 its own `NSAnimationContext`, the one window-level transient outside the fold
 clock (Reduce Motion skips both).
 

@@ -546,6 +546,63 @@ import Testing
         #expect(backend.retryWrites.isEmpty)
     }
 
+    /// Fails if a restored AirPlay id that enters the snapshot after the restore's
+    /// first apply is never handed to the backend (live launch order: the Mac's
+    /// own device arrives before Bonjour starts, so the speaker stayed ticked with
+    /// no connect attempt), or if a repaint with no new member hands the set over
+    /// again, which would end a handoff to macOS on every event.
+    @MainActor
+    @Test func reconnectAtLaunchAppliesAirPlayIdThatAppearsAfterTheFirstApply() async throws {
+        let routing = RoutingStore(directory: tempDirectory())
+        try routing.save(.init(selectedDeviceIDs: ["office"], mainOut: .selectedDevices))
+        let settings = AppSettings(defaults: isolatedDefaults)
+        settings.reconnectAtLaunch = true
+        let backend = RecordingBackend(try await makeBackend())
+        let controller = GroupController(backend: backend, store: GroupStore(directory: tempDirectory()),
+                                         routingStore: routing, settings: settings, loadPersisted: false)
+        let fleet: [Device] = .demoFleet
+        controller.updateDevices(fleet.filter(\.isLocalDevice))
+        controller.ensureDefaultSelection()
+        #expect(backend.outputSetWrites.last == [])
+
+        controller.updateDevices(fleet)
+        controller.ensureDefaultSelection()
+        #expect(controller.selectedDeviceIDs == ["office"])
+        #expect(backend.outputSetWrites.last == ["office"])
+
+        let writes = backend.outputSetWrites.count
+        controller.ensureDefaultSelection()
+        #expect(backend.outputSetWrites.count == writes)
+    }
+
+    /// Fails if a restored scene's member that enters the snapshot after the
+    /// restore's first apply is never handed to the backend, or joins at the
+    /// backend's level instead of the scene's remembered one.
+    @MainActor
+    @Test func reconnectAtLaunchAppliesSceneMemberThatAppearsAfterTheFirstApply() async throws {
+        let groupStore = GroupStore(directory: tempDirectory())
+        try groupStore.save([Group(id: "g1", name: "Downstairs", memberIDs: ["office", "homepod-bed"],
+                                   memberVolumes: ["office": 20])])
+        let routing = RoutingStore(directory: tempDirectory())
+        try routing.save(.init(selectedDeviceIDs: ["local-mac"], mainOut: .group(id: "g1")))
+        let settings = AppSettings(defaults: isolatedDefaults)
+        settings.reconnectAtLaunch = true
+        let backend = RecordingBackend(try await makeBackend())
+        let controller = GroupController(backend: backend, store: groupStore,
+                                         routingStore: routing, settings: settings, loadPersisted: true)
+        let fleet: [Device] = .demoFleet
+        controller.updateDevices(fleet.filter { $0.id != "office" })
+        controller.ensureDefaultSelection()
+        #expect(backend.outputSetWrites.last == ["homepod-bed"])
+        backend.reset()
+
+        controller.updateDevices(fleet)
+        controller.ensureDefaultSelection()
+        #expect(backend.outputSetWrites == [["office", "homepod-bed"]])
+        #expect(backend.volumeWrites.map(\.id) == ["office"])
+        #expect(backend.volumeWrites.map(\.volume) == [20])
+    }
+
     @Test func autoSwapDropsLocalWhenSoleMember() async throws {
         let (controller, _) = try await makeController()
         controller.ensureDefaultSelection()                       // set = {local}

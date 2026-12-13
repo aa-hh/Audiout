@@ -475,7 +475,7 @@ public final class NativeDiscovery: @unchecked Sendable {
 
         // Duplicate-resolve suppression: if the resolved facts didn't actually
         // change, emit nothing (Bonjour re-resolves the same record freely, and
-        // IPv4/IPv6 both resolve to the same device — see `preferAddress`).
+        // the IPv4-forced probe re-resolves the same address each time).
         if let previous {
             guard previous.device != rebuilt else { return }
             onEvent?(.updated(rebuilt))
@@ -819,9 +819,8 @@ public final class NativeDiscovery: @unchecked Sendable {
 /// Network.framework hands us the TXT record directly on the browse result
 /// (`NWBrowser.Result.metadata`), but NOT the resolved IP/port — those come from
 /// establishing a short-lived `NWConnection` to the endpoint and reading its
-/// resolved `currentPath.remoteEndpoint`. IPv4 and IPv6 can both resolve for the
-/// same instance; ``NativeDiscovery`` de-dupes on `deviceid`, and we prefer the
-/// first address that establishes (`preferAddress` below keeps a stable choice).
+/// resolved `currentPath.remoteEndpoint`. The probe forces IPv4 (see
+/// ``probeIPv4First``), and ``NativeDiscovery`` de-dupes on `deviceid`.
 public final class NetworkFrameworkBrowser: ServiceBrowsing, @unchecked Sendable {
 
     public var onResolve: (@Sendable (ResolvedService) -> Void)?
@@ -977,12 +976,12 @@ public final class NetworkFrameworkBrowser: ServiceBrowsing, @unchecked Sendable
     /// A single racy `NWConnection` probe over unconstrained `.tcp` params will
     /// happily settle on whatever address the OS establishes first — for a
     /// dual-stack device (AirPlay 2 speakers commonly are) that can be an IPv6
-    /// **link-local** address (`fe80::...%en0`). Worse: the vendored engine
-    /// currently runs with its `ipv6` conffile option OFF (`conffile.c`:
-    /// `.ipv6 = 0`, set during first-light hardening to match OwnTone's
-    /// default), so it cannot use ANY IPv6 address, global or link-local, right
-    /// now — RTSP control may still connect (the receiver's LED goes green)
-    /// while audio silently never flows. See AGENTS/engine first-light notes.
+    /// **link-local** address (`fe80::...%en0`), and a link-local address once
+    /// let RTSP control connect (the receiver's LED went green) while audio
+    /// never flowed. The engine itself is started with IPv6 on
+    /// (`EngineConfig.enableIPv6` defaults to true), but PTP timing over IPv6
+    /// has never been verified on real hardware, so no IPv6 address, global or
+    /// link-local, is handed to it.
     ///
     /// Fix: probe once with `NWProtocolIP.Options.version` forced to `.v4` so
     /// `currentPath` resolves over IPv4 whenever the device has an IPv4 address
@@ -993,11 +992,9 @@ public final class NetworkFrameworkBrowser: ServiceBrowsing, @unchecked Sendable
     /// can't use), so the device is discovered/visible but not driven, the
     /// same spirit as AP1-only receivers.
     ///
-    /// Deferred enhancement: native IPv6 support is gated on (a) turning the
-    /// engine's `ipv6` config back on via `conffile_set_ipv6(true)` and (b) a
-    /// real-hardware PTP-over-IPv6 gated test proving the media/PTP path
-    /// actually works over IPv6. Until both land, IPv6 stays filtered out here
-    /// rather than passed through.
+    /// IPv6 stays filtered out until a real-hardware test proves PTP timing
+    /// and audio work over IPv6 (owner ruling: IPv6-only speakers stay
+    /// unsupported until then).
     private func resolve(_ result: NWBrowser.Result, serviceType: ResolvedService.ServiceType) {
         guard case let .service(name, type, domain, _) = result.endpoint else { return }
         let txt = Self.txtDictionary(result.metadata)
@@ -1043,18 +1040,22 @@ public final class NetworkFrameworkBrowser: ServiceBrowsing, @unchecked Sendable
                         Self.logIPv6Only(connection: connection, name: name)
                     }
                     connection.cancel()
-                    self.probes[resultKey] = nil
+                    Self.clearProbe(&self.probes, resultKey: resultKey, ifOwnedBy: connection)
                 }
             case .failed, .cancelled:
                 self.queue.async {
-                    self.probes[resultKey] = nil
+                    // A probe that is no longer the current one for this key
+                    // (removed, or replaced by a newer resolve) neither clears
+                    // the entry nor starts a fallback over the newer probe.
+                    guard Self.clearProbe(&self.probes, resultKey: resultKey, ifOwnedBy: connection),
+                          Self.startsFallback(after: state)
+                    else { return }
                     // The IPv4-forced probe couldn't establish at all — the
                     // device may be IPv6-only. Fall back to an unconstrained
                     // probe purely to detect that case and log it loudly;
                     // `resolvedAddress` still rejects the resulting IPv6
-                    // address (link-local OR global — see the deferred-IPv6
-                    // note above), so we never emit an address the engine
-                    // can't use.
+                    // address (link-local OR global), so we never emit an
+                    // address the engine is not trusted with.
                     self.probeUnconstrainedFallback(endpoint: endpoint, resultKey: resultKey, name: name, serviceType: serviceType, txt: txt)
                 }
             default:
@@ -1064,10 +1065,34 @@ public final class NetworkFrameworkBrowser: ServiceBrowsing, @unchecked Sendable
         connection.start(queue: queue)
     }
 
+    /// Only a probe that failed starts the unconstrained fallback. `.cancelled`
+    /// also arrives after every successful probe, because `.ready` cancels its
+    /// own connection; falling back on it would probe every resolved speaker a
+    /// second time and log a false "resolved ONLY to an IPv6" line.
+    static func startsFallback(after state: NWConnection.State) -> Bool {
+        if case .failed = state { return true }
+        return false
+    }
+
+    /// Clears `probes[resultKey]` only while it still holds `connection`, and
+    /// says whether it did. A late `.cancelled`/`.failed` from an older probe
+    /// must not drop a newer probe's entry: `remove` could then no longer
+    /// cancel the newer probe, which would still call `onResolve` for a
+    /// speaker that is gone.
+    @discardableResult
+    static func clearProbe(
+        _ probes: inout [String: NWConnection],
+        resultKey: String,
+        ifOwnedBy connection: NWConnection
+    ) -> Bool {
+        guard probes[resultKey] === connection else { return false }
+        probes[resultKey] = nil
+        return true
+    }
+
     /// Fallback attempt when the IPv4-forced probe fails outright (no IPv4
     /// route at all). Unconstrained by IP version, but `resolvedAddress` still
-    /// rejects IPv6 across the board (see the deferred-IPv6 note on
-    /// ``probeIPv4First``) — this fallback exists only so an IPv6-only device
+    /// rejects IPv6 across the board (see ``probeIPv4First``) — this fallback exists only so an IPv6-only device
     /// is detected and logged loudly rather than the probe just silently
     /// timing out with no explanation.
     private func probeUnconstrainedFallback(
@@ -1102,10 +1127,12 @@ public final class NetworkFrameworkBrowser: ServiceBrowsing, @unchecked Sendable
                         Self.logIPv6Only(connection: connection, name: name)
                     }
                     connection.cancel()
-                    self.probes[resultKey] = nil
+                    Self.clearProbe(&self.probes, resultKey: resultKey, ifOwnedBy: connection)
                 }
             case .failed, .cancelled:
-                self.queue.async { self.probes[resultKey] = nil }
+                self.queue.async {
+                    Self.clearProbe(&self.probes, resultKey: resultKey, ifOwnedBy: connection)
+                }
             default:
                 break
             }
@@ -1117,8 +1144,9 @@ public final class NetworkFrameworkBrowser: ServiceBrowsing, @unchecked Sendable
     /// it's IPv6 (the address existed, just wasn't usable) — makes the
     /// otherwise-silent "device is IPv6-only, not surfaced with a usable
     /// address" outcome visible instead of looking like a probe that simply
-    /// never resolved. Not gated on link-local specifically: with the engine's
-    /// `ipv6` config off, a global IPv6-only address is just as unusable.
+    /// never resolved. Not gated on link-local specifically: a global IPv6
+    /// address is rejected too, because PTP timing over IPv6 has never been
+    /// verified on real hardware.
     private static func logIPv6Only(connection: NWConnection, name: String) {
         guard case let .hostPort(host, _) = connection.currentPath?.remoteEndpoint,
               case let .ipv6(addr) = host
@@ -1127,8 +1155,8 @@ public final class NetworkFrameworkBrowser: ServiceBrowsing, @unchecked Sendable
         let kind = isLinkLocalIPv6String(rejected) ? "link-local" : "global"
         let message = "[Audiout] NativeDiscovery: \"\(name)\" resolved ONLY to an " +
             "IPv6 (\(kind)) address (\(rejected)) — rejecting rather than surfacing it as the " +
-            "device's address (native IPv6 is a deferred enhancement: the engine's `ipv6` " +
-            "conffile option is currently OFF, so it cannot use ANY IPv6 address yet)\n"
+            "device's address (IPv6 speakers are unsupported: PTP timing over IPv6 has " +
+            "never been verified on real hardware)\n"
         FileHandle.standardError.write(Data(message.utf8))
     }
 
@@ -1186,19 +1214,17 @@ public final class NetworkFrameworkBrowser: ServiceBrowsing, @unchecked Sendable
     ///
     /// Policy: reject IPv6 **entirely**, link-local (`fe80::/10`, commonly
     /// carrying a `%<zone>` scope suffix like `%en0`) or global — only IPv4 is
-    /// acceptable. This is stricter than "just reject link-local" because the
-    /// vendored engine currently runs with its `ipv6` conffile option OFF
-    /// (`conffile.c`: `.ipv6 = 0`), so it cannot use ANY IPv6 address yet, not
-    /// just link-local ones. A dual-stack device therefore never gets pinned to
+    /// acceptable. This is stricter than "just reject link-local": the engine
+    /// is started with IPv6 on, but PTP timing over IPv6 has never been
+    /// verified on real hardware, so no IPv6 address is trusted yet. A dual-stack device therefore never gets pinned to
     /// an IPv6 address just because that's what a single racy probe happened to
     /// establish over; combined with the IPv4-forced first probe in
     /// ``probeIPv4First``, a dual-stack device's emitted address is always
     /// IPv4, and an IPv6-only device (global or link-local, no IPv4 at all)
     /// resolves to no usable address (logged loudly, never silently emitted).
     ///
-    /// Deferred enhancement: once the engine's `ipv6` config is turned back on
-    /// (`conffile_set_ipv6(true)`) and a real-hardware PTP-over-IPv6 gated test
-    /// proves the media/PTP path works over IPv6, this policy should relax to
+    /// Owner ruling: IPv6-only speakers stay unsupported. If a real-hardware
+    /// test ever proves PTP timing and audio over IPv6, this could relax to
     /// accept IPv6 **global** addresses (still never link-local).
     static func isAcceptable(address: String, family: AddressFamily) -> Bool {
         _ = address // kept in the signature: policy is address-family-based today, but

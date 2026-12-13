@@ -4881,6 +4881,62 @@ private func takeoverEvents(in events: [BackendEvent]) -> [TakeoverStatus?] {
         #expect(d?.supportsAirPlay2 == true)
     }
 
+    /// A speaker nobody connected to that keeps going offline, disappearing and
+    /// returning must stay `.off`: each `.off → .failed` edge sent a
+    /// `connection:failed` and reopened the diagnosis panel (706 from one install).
+    /// Turns red if merge's sticky-AirPlay-2 offline branch writes .failed(.vanished)
+    /// over a speaker whose connection state is .off.
+    @Test func aP2OfflineCycleWithoutASessionStaysOff() async {
+        let (backend, engine, discovery) = makeBackend()
+        backend.start(); defer { backend.stop() }
+        await waitUntilStarted(engine)
+
+        let ap2 = ap2Device(id: "AA:BB:CC:DD:EE:A1", name: "Kitchen")
+        let offline = DiscoveredDevice(
+            id: ap2.id, descriptor: ap2.descriptor, outputID: ap2.outputID,
+            isAirPlay2Supported: true, isAvailable: false)
+        func device() -> Device? { backend.devices.first { $0.id == ap2.id } }
+
+        discovery.fire(.appeared(ap2)); drainQueues(backend)
+        discovery.fire(.updated(offline)); drainQueues(backend)
+        #expect(device()?.isAvailable == false)
+        #expect(device()?.isSelected == false)
+        #expect(device()?.supportsAirPlay2 == true)
+        #expect(device()?.connectionState == .off)
+
+        discovery.fire(.disappeared(id: ap2.id, wasAirPlay2Supported: true)); drainQueues(backend)
+        discovery.fire(.appeared(ap2)); drainQueues(backend)
+        #expect(device()?.isAvailable == true)
+        discovery.fire(.updated(offline)); drainQueues(backend)
+        #expect(device()?.isAvailable == false)
+        #expect(device()?.connectionState == .off)
+    }
+
+    /// Turns red if merge's sticky-AirPlay-2 offline branch stops writing
+    /// .failed(.vanished) over any state other than .off, or starts writing it over .off.
+    @Test func offlineMergeFailsOnlyASpeakerWithAConnectionInPlay() {
+        let (backend, _, _) = makeBackend()
+        let discovered = Device(id: "AA:BB:CC:DD:EE:A2", name: "Kitchen", kind: .generic,
+                                isAvailable: false, supportsAirPlay2: true)
+        let vanished = ConnectionState.failed(ConnectionFailure(cause: .vanished))
+        let rows: [(ConnectionState, ConnectionState)] = [
+            (.off, .off),
+            (.connecting, vanished),
+            (.reconnecting, vanished),
+            (.connected, vanished),
+            (.awaitingPassword, vanished),
+            (.failed(ConnectionFailure(cause: .notResponding)), vanished),
+        ]
+        for (state, expected) in rows {
+            let existing = Device(id: discovered.id, name: "Kitchen", kind: .generic,
+                                  isAvailable: true, isSelected: true, connectionState: state)
+            let merged = backend.merge(existing: existing, discovered: discovered)
+            #expect(merged.connectionState == expected, "from \(state)")
+            #expect(merged.isAvailable == false)
+            #expect(merged.isSelected == false)
+        }
+    }
+
     /// Finding 7: selecting an AP2 device immediately after it appears must not
     /// spuriously fail. The fire-and-forget `updateDiscovery` feed may not have
     /// resolved yet, so converge re-feeds the descriptor and awaits it before

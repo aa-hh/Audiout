@@ -5072,7 +5072,7 @@ public final class NativeBackend: OutputBackend, LatencyConfigurable, MeteringCo
                 // is a sticky-AP2 device going OFFLINE: it lost its `_airplay._tcp`
                 // advert while its `_raop._tcp` record lingers — a real AP2 receiver
                 // powering off, NOT an AP1 downgrade. `supportsAirPlay2` STAYS true
-                // so the UI shows an unavailable (retry-on-click) row, never an AP1
+                // so the UI shows an unavailable row, never an AP1
                 // row. (A genuine AP1-only receiver reports `isAvailable == true`
                 // until it truly disappears, so it does not reach here.)
                 //
@@ -5177,7 +5177,7 @@ public final class NativeBackend: OutputBackend, LatencyConfigurable, MeteringCo
         // (`supportsAirPlay2` true but `isAvailable` false) is NOT streamable right
         // now — treat it like the AP2-advert-gone case (drop the descriptor/fed-memo,
         // don't re-kick), but it KEEPS `supportsAirPlay2 == true` in the model (set
-        // in `mapDiscovered`/`merge`) so the UI shows an unavailable/retry-on-click
+        // in `mapDiscovered`/`merge`) so the UI shows an unavailable
         // row rather than losing its AP2 identity. A genuine AP1 receiver reports
         // `isAvailable == true`, so it IS streamable and its descriptor is kept.
         let streamableNow = discovered.isAvailable
@@ -5804,8 +5804,7 @@ public final class NativeBackend: OutputBackend, LatencyConfigurable, MeteringCo
         //    `supportsAirPlay2=false` only advertises the missing multi-room sync.
         //  - AP2 online: available.
         //  - AP2 OFFLINE (sticky-AP2, `discovered.isAvailable == false`): keeps
-        //    supportsAP2=true but available=false — surfaced as an unavailable
-        //    (retry-on-click) row.
+        //    supportsAP2=true but available=false — surfaced as an unavailable row.
         // Discovery already reports `isAvailable == true` for a live AP1 receiver
         // and `false` only for a sticky-AP2 device gone offline, so this is a direct
         // pass-through of discovery's own reachability fact.
@@ -5862,13 +5861,17 @@ public final class NativeBackend: OutputBackend, LatencyConfigurable, MeteringCo
             // Sticky-AP2 device that went OFFLINE (lost its `_airplay._tcp`
             // advert; `_raop._tcp` lingers): supportsAirPlay2 STAYS true, but it
             // is unavailable and deselected. `teardownEngineOutput` already
-            // stopped any live session before this merge runs. Surface a resting
-            // `.failed` dot so it reads as "went away, click to retry" (the
-            // existing failed-click path re-attempts on the next user toggle),
-            // NOT `.off` (which would look like a clean, deliberate stop).
+            // stopped any live session before this merge runs. A speaker with a
+            // connection in play (any state but `.off`) rests at
+            // `.failed(.vanished)`. An `.off` speaker stays `.off`: nothing
+            // failed, and the popover counts every entry into `.failed` for a
+            // wanted speaker as a new failure, so a speaker that keeps leaving
+            // and returning would report one each round.
             result.isAvailable = false
             result.isSelected = false
-            result.connectionState = .failed(ConnectionFailure(cause: .vanished))
+            if existing.connectionState != .off {
+                result.connectionState = .failed(ConnectionFailure(cause: .vanished))
+            }
         } else {
             // An unavailable non-AP2 (AP1) receiver. A live AP1 device reports
             // `isAvailable == true` (first branch) and only reaches here if it has

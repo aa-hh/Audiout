@@ -89,7 +89,7 @@ public struct DiscoveredDevice: Sendable, Equatable {
     /// its `_airplay._tcp` advert (but still lingers on `_raop._tcp`) is reported
     /// `isAirPlay2Supported == true` with `isAvailable == false` — i.e. an AP2
     /// device that is temporarily OFFLINE, which the backend surfaces as an
-    /// unavailable/failed row (retry-on-click), NOT as an AP1 "coming soon" row.
+    /// unavailable row, NOT as an AP1 "coming soon" row.
     ///
     /// A genuinely-AP1-only device (never advertised `_airplay._tcp`) is reported
     /// `isAvailable == true` here — the backend derives its own D6 "AP1 is
@@ -543,7 +543,7 @@ public final class NativeDiscovery: @unchecked Sendable {
         // record simply lingers longer than the `_airplay._tcp` one when it
         // powers off), so it stays `isAirPlay2Supported == true` but becomes
         // unavailable. The backend then tears down any engine session and the UI
-        // shows an unavailable (retry-on-click) row, NOT the AP1 "coming soon"
+        // shows an unavailable row, NOT the AP1 "coming soon"
         // popover. A device that was NEVER AP2 (genuine AP1-only) is unaffected
         // and stays available.
         let rebuilt = Self.buildDevice(

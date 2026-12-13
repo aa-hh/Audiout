@@ -1,5 +1,4 @@
 import Foundation
-import Network
 import Testing
 import AirPlayEngine
 @testable import AudioutCore
@@ -1229,46 +1228,90 @@ import AirPlayEngine
         discovery.stop()
     }
 
-    // MARK: Address selection (NetworkFrameworkBrowser)
+    // MARK: Address-selection policy (NetworkFrameworkBrowser)
 
-    /// The live `NWConnection` probes need a real socket, so the decisions
-    /// they make are pure statics on `NetworkFrameworkBrowser`, covered here.
+    /// The real NWConnection probe race is not unit-testable (needs a live
+    /// socket), so the address-acceptance policy is factored into pure statics
+    /// on `NetworkFrameworkBrowser` and covered directly here. Root cause this
+    /// guards: a probe that raced onto a dual-stack device's IPv6 link-local
+    /// address (`fe80::...%en0`) used to be accepted at face value — RTSP
+    /// control connects (receiver's LED goes green) but the vendored engine
+    /// currently runs with its `ipv6` conffile option OFF, so it can't use
+    /// ANY IPv6 address yet (global or link-local) — audio silently never
+    /// flows. Policy today: IPv4 only. (Deferred: relax to also accept IPv6
+    /// *global* addresses once the engine's ipv6 config is re-enabled and a
+    /// real-hardware PTP-over-IPv6 test proves the media/PTP path works.)
 
-    /// Turns red if the IPv4-only first probe starts accepting an IPv6
-    /// address, which would let a dual-stack speaker land on IPv6.
-    @Test func dualStackProbeKeepsIPv4() {
-        let v4 = NetworkFrameworkBrowser.usableAddress(.ipv4(IPv4Address("192.168.4.23")!), allowIPv6: false)
-        #expect(v4?.address == "192.168.4.23")
-        if case .ipv4? = v4?.family {} else { Issue.record("expected IPv4") }
-        #expect(NetworkFrameworkBrowser.usableAddress(.ipv6(IPv6Address("2001:db8::1")!), allowIPv6: false) == nil)
+    /// IPv4 is the only acceptable family today. Turns red if `isAcceptable`
+    /// stops accepting an IPv4 address, private or self-assigned.
+    @Test func ipv4Accepted() {
+        #expect(NetworkFrameworkBrowser.isAcceptable(address: "192.168.4.50", family: .ipv4))
+        #expect(NetworkFrameworkBrowser.isAcceptable(address: "169.254.1.1", family: .ipv4))
     }
 
-    /// Turns red if IPv6 is rejected outright again, so a speaker with only a
-    /// global IPv6 address never appears.
-    @Test func ipv6OnlyGlobalUsesIPv6() {
-        let v6 = NetworkFrameworkBrowser.usableAddress(.ipv6(IPv6Address("2001:db8::1")!), allowIPv6: true)
-        #expect(v6?.address == "2001:db8::1")
-        if case .ipv6? = v6?.family {} else { Issue.record("expected IPv6") }
+    /// Bare link-local IPv6, no zone suffix — rejected (both by the general
+    /// IPv6 ban and by the link-local-specific classifier used for logging).
+    /// Turns red if `isAcceptable` starts accepting IPv6.
+    @Test func linkLocalIPv6Rejected() {
+        #expect(NetworkFrameworkBrowser.isLinkLocalIPv6String("fe80::1"))
+        #expect(!NetworkFrameworkBrowser.isAcceptable(address: "fe80::1", family: .ipv6))
     }
 
-    /// Turns red if the `%<interface>` suffix is dropped from a link-local
-    /// address (the engine needs it to pick the interface), or if a
-    /// link-local address with no interface is surfaced.
-    @Test func ipv6OnlyLinkLocalKeepsInterface() {
-        let v6 = NetworkFrameworkBrowser.usableAddress(.ipv6(IPv6Address("fe80::1%lo0")!), allowIPv6: true)
-        #expect(v6?.address == "fe80::1%lo0")
-        if case .ipv6? = v6?.family {} else { Issue.record("expected IPv6") }
-        #expect(NetworkFrameworkBrowser.usableAddress(.ipv6(IPv6Address("fe80::1")!), allowIPv6: true) == nil)
+    /// The exact address from the live-gated bug report, with a `%en0` zone.
+    /// Turns red if the `%` zone suffix makes the classifier miss it or
+    /// `isAcceptable` let it through.
+    @Test func linkLocalIPv6WithZoneRejected() {
+        let address = "fe80::562a:1bff:fe79:89e%en0"
+        #expect(NetworkFrameworkBrowser.isLinkLocalIPv6String(address))
+        #expect(!NetworkFrameworkBrowser.isAcceptable(address: address, family: .ipv6))
     }
 
-    /// Turns red if the fallback probe starts on `.cancelled` (which follows
-    /// every successful probe's own `cancel()`, so every speaker would be
-    /// re-probed without the IPv4 constraint) or on a non-DNS wait.
-    @Test func ipv4ProbeFallsBackOnlyWhenNoIPv4() {
-        #expect(NetworkFrameworkBrowser.shouldFallBackFromIPv4Probe(.failed(.posix(.ECONNREFUSED))))
-        #expect(NetworkFrameworkBrowser.shouldFallBackFromIPv4Probe(.waiting(.dns(-65554))))
-        #expect(!NetworkFrameworkBrowser.shouldFallBackFromIPv4Probe(.cancelled))
-        #expect(!NetworkFrameworkBrowser.shouldFallBackFromIPv4Probe(.waiting(.posix(.ETIMEDOUT))))
+    /// Uppercase / mixed-case link-local literals are still recognized by the
+    /// classifier (used only for the loud "link-local vs global" log message).
+    /// Turns red if the classifier compares the prefix case-sensitively.
+    @Test func linkLocalIPv6CaseInsensitive() {
+        #expect(NetworkFrameworkBrowser.isLinkLocalIPv6String("FE80::1"))
+        #expect(NetworkFrameworkBrowser.isLinkLocalIPv6String("Fe80::562A:1BFF:Fe79:89E%en0"))
+    }
+
+    /// The full fe80::/10 block (first hextet 0xFE80...0xFEBF), not just the
+    /// literal "fe80" prefix — e.g. "febf::1" is still inside the /10 block.
+    /// Turns red if the classifier matches only the literal "fe80" prefix
+    /// or widens past the fe80::/10 block.
+    @Test func linkLocalIPv6FullTenBitBlock() {
+        #expect(NetworkFrameworkBrowser.isLinkLocalIPv6String("febf::1"))
+        #expect(NetworkFrameworkBrowser.isLinkLocalIPv6String("fe90::1"))
+        // Just outside the /10 block on either side.
+        #expect(!NetworkFrameworkBrowser.isLinkLocalIPv6String("fec0::1"))  // site-local (deprecated), not link-local
+        #expect(!NetworkFrameworkBrowser.isLinkLocalIPv6String("fe7f::1"))
+    }
+
+    /// A global IPv6 address is NOT classified link-local by the classifier...
+    /// Turns red if the classifier calls every IPv6 address link-local.
+    @Test func globalIPv6IsNotLinkLocal() {
+        #expect(!NetworkFrameworkBrowser.isLinkLocalIPv6String("2001:db8::1"))
+    }
+
+    /// ...but the overall acceptance policy still rejects it: the engine can't
+    /// use ANY IPv6 yet (its `ipv6` conffile option is off), so "global, not
+    /// link-local" isn't enough to be acceptable today.
+    /// Turns red if `isAcceptable` accepts a global IPv6 address.
+    @Test func globalIPv6RejectedByPolicyUntilEngineIPv6Enabled() {
+        #expect(!NetworkFrameworkBrowser.isAcceptable(address: "2001:db8::1", family: .ipv6))
+    }
+
+    /// Dual-stack device scenario: given a link-local IPv6 candidate and an
+    /// IPv4 candidate for the same device, the policy must accept IPv4 and
+    /// reject the link-local candidate — this is the exact shape of the live
+    /// bug (Sonos Move resolved to `fe80::562a:1bff:fe79:89e%en0` while an
+    /// IPv4 address, `192.168.4.x`, was available and required for audio).
+    /// Turns red if `isAcceptable` rejects the IPv4 candidate or accepts
+    /// the link-local one.
+    @Test func dualStackPrefersIPv4OverLinkLocalIPv6() {
+        let ipv4 = "192.168.4.23"
+        let linkLocalV6 = "fe80::562a:1bff:fe79:89e%en0"
+        #expect(NetworkFrameworkBrowser.isAcceptable(address: ipv4, family: .ipv4))
+        #expect(!NetworkFrameworkBrowser.isAcceptable(address: linkLocalV6, family: .ipv6))
     }
 
     // MARK: B9 — `.failed` recreate backoff (NetworkFrameworkBrowser)

@@ -151,9 +151,10 @@ public enum OutputState: Sendable, Equatable {
 }
 
 /// A transport command a user pressed on a speaker's own playback controls.
-/// macOS exposes a single Play/Pause *toggle* media key, and the vendored event
-/// path collapses the device's distinct play/pause into one command, so both
-/// arrive here as ``playPause``.
+/// macOS exposes a single Play/Pause *toggle* media key, so the device's distinct
+/// play and pause both arrive here as ``playPause``. The vendored event path
+/// sends one for `play` only when nothing is playing and for `paus` only when
+/// something is, so a play or pause that matches the current state sends nothing.
 public enum TransportCommand: Sendable, Equatable {
     case playPause
     case next

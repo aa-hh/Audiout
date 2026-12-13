@@ -1177,6 +1177,7 @@ the "Total vendored diffs to date" count at the top of this file.
 
 ## Entry 13 — `sender/airplay.c`, `libairptp/src/utils.c`, `libairptp/src/ptp_msg_handle.c`: port four upstream OwnTone / libairptp fixes (2026-11-17)
 
+- Licenses: `sender/airplay.c` GPL-2.0-or-later (OwnTone); `libairptp/src/utils.c` and `libairptp/src/ptp_msg_handle.c` MIT (libairptp).
 - `sender/airplay.c` `sequence_continue` (OwnTone 2ab820fb): when `evrtsp_make_request()` fails, set `req = NULL` before `goto error`. A connect that fails immediately (e.g. ENETDOWN) leaves the request queued on `session->ctrl`, which frees it later; the `error:` path freed it too and libevent aborted the app.
 - `sender/airplay.c` `handle_timingpeerinfo` / `response_handler_setup_session` (OwnTone 41e34975): failures go to an `error:` label that logs the SETUP response as XML (`wplist_to_xml`) with both local addresses; the caller's bare warning is removed. Logging only.
 - `libairptp/src/utils.c` `utils_net_sockaddr_get` (libairptp 0c738b3, OwnTone aab9e2d0): return -1 directly when `getaddrinfo()` fails; the old code freed the unset `servinfo` and treated positive getaddrinfo errors as success.

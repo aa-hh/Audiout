@@ -109,9 +109,10 @@ import AudioutCore
         #expect(panel.test_filledSegments == 12.75)
     }
 
-    /// Turns red if the tick scale stops counting tick 0 as reached, or
-    /// lights the next tick on a partial step: 50 % reaches ticks 0…8, and a
-    /// `⇧⌥` fine step past it (52 % = 8.25 steps) still reaches only those.
+    /// Turns red if the tick scale stops counting tick 0 as reached, lights
+    /// the next tick on a partial step, or lights tick 0 gold at 0 %: 50 %
+    /// reaches ticks 0…8, a `⇧⌥` fine step past it (52 % = 8.25 steps) still
+    /// reaches only those, and an empty track reaches none.
     @Test func show_reachesTheTicksUpToTheFill() {
         let panel = VolumeHUDPanel()
         panel.show(volumePercent: 50, isMuted: false, on: nil)
@@ -120,6 +121,8 @@ import AudioutCore
         #expect(panel.test_reachedTickCount == 9)
         panel.show(volumePercent: 48, isMuted: false, on: nil)
         #expect(panel.test_reachedTickCount == 8)
+        panel.show(volumePercent: 0, isMuted: false, on: nil)
+        #expect(panel.test_reachedTickCount == 0)
     }
 
     @Test func show_recordsTheSpokenAnnouncement() {

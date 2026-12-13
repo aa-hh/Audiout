@@ -338,8 +338,9 @@ private final class VolumeTrackView: NSView {
     }
 
     /// Ticks at step index ≤ the fill are reached: 8 steps reaches ticks 0…8.
+    /// An empty track reaches none, so 0 % shows no gold at all.
     static func reachedTickCount(filled: CGFloat) -> Int {
-        Int(filled.rounded(.down)) + 1
+        filled > 0 ? Int(filled.rounded(.down)) + 1 : 0
     }
 
     /// Non-interactive: a HUD readout takes no click.

@@ -511,10 +511,11 @@ public enum Tokens {
         }
 
         /// The Speakers tab's colour. It means the Mac can reach a speaker, and it
-        /// also marks the tab's one add action. Never selection, never a fill
-        /// behind text in dark, never the Mixer or the sidebar. Base values match
-        /// ``equalizer`` so the app has one green; the Increase Contrast pair is
-        /// this token's own.
+        /// also marks the tab's one add action. Outside the Speakers tab it
+        /// appears once: the dot beside each reachable member in the Scenes
+        /// sidebar's playing block. Never selection, never a fill behind text in
+        /// dark, never the Mixer. Base values match ``equalizer`` so the app has
+        /// one green; the Increase Contrast pair is this token's own.
         ///
         /// CONTRAST RATIONALE (measured; floor 4.5:1 on `panel`/`raised`/`well`,
         /// both appearances, Increase Contrast on and off): light `#007835` =

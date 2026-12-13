@@ -110,9 +110,10 @@ code alone doesn't convey.
 
 ## A note on the licence check
 
-The official, paid build asks for a licence key the first time it opens, and
-keeps asking until it gets one — it is the build you buy, and it links itself
-to your purchase before it runs.
+The official, paid build opens to a welcome window the first time: enter a
+licence key, or start a 14-day free trial with no card or email. When a trial
+ends or a key is refunded, that build keeps running on one speaker at a time,
+without scenes, until a key is entered.
 
 A build made from source has no licence server configured, so it never gates,
 validates nothing, prompts nothing and updates nothing. Building it yourself is

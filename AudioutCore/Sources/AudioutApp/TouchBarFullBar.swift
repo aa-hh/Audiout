@@ -55,7 +55,7 @@ final class TouchBarFullBar: NSObject, NSTouchBarDelegate {
     var onToggleMute: (() -> Void)?
     /// `true` when the bar goes up, `false` when it is handed back. The app
     /// keeps the backend's levels flowing for exactly that span, because
-    /// ``noteAudioLevel(_:)`` is the play/pause glyph's only input.
+    /// ``noteAudioLevel(_:)`` is the play/pause glyph's fallback input.
     var onPresentedChange: ((Bool) -> Void)?
     /// Seconds a slow output (a Cast receiver) takes to catch up with the
     /// Mac, or `nil` when nothing is slow, handed to the closure on the main
@@ -67,7 +67,13 @@ final class TouchBarFullBar: NSObject, NSTouchBarDelegate {
     /// The play/pause button, held so its icon can follow what's actually
     /// playing rather than sitting on one static glyph.
     private weak var playPauseButton: NSButton?
+    /// What the glyph shows: macOS's own answer when we have it, otherwise
+    /// ``audioGuess``.
     private var isPlaying = false
+    /// The fallback, read from the audio level (see ``noteAudioLevel(_:)``).
+    private var audioGuess = false
+    /// macOS's own playing state: the primary input.
+    private let nowPlaying = NowPlayingMonitor()
     private var silenceTimer: Timer?
     /// When sound was last heard, so the ONE silence timer can decide whether
     /// enough quiet has passed rather than being rescheduled per level tick.
@@ -106,6 +112,8 @@ final class TouchBarFullBar: NSObject, NSTouchBarDelegate {
 
         presented = true
         onPresentedChange?(true)
+        nowPlaying.onChange = { [weak self] _ in self?.refreshGlyph() }
+        nowPlaying.start()
         reassert()
     }
 
@@ -113,6 +121,7 @@ final class TouchBarFullBar: NSObject, NSTouchBarDelegate {
         guard presented else { return }
         presented = false
         onPresentedChange?(false)
+        nowPlaying.stop()
         TouchBarPrivateAPI.dismiss(bar)
     }
 
@@ -125,14 +134,19 @@ final class TouchBarFullBar: NSObject, NSTouchBarDelegate {
 
     // MARK: - Play/pause state
 
-    /// Feed the app's own audio level so the play/pause icon reflects reality:
+    /// The play/pause icon follows macOS's own playing state, read by
+    /// ``NowPlayingMonitor``: the pause glyph while macOS says something plays,
+    /// play otherwise, exactly like Control Center. This method feeds the
+    /// FALLBACK, used only while that state is unavailable (a `swift run`
+    /// build without the helper library, or a macOS that refuses the helper):
     /// the pause glyph while sound is flowing, play while it isn't.
     ///
-    /// WHY THIS SIGNAL: the honest one — now-playing state — is unreachable.
-    /// `MediaRemote`'s symbols still resolve on macOS 27, but
-    /// `MRMediaRemoteGetNowPlayingApplicationIsPlaying` never calls back; Apple
-    /// gated it. We are already tapping the system audio to route it, so "is
-    /// sound actually coming out" is a fact we own outright.
+    /// WHY THE AUDIO LEVEL WAS NOT ENOUGH ON ITS OWN (2026-12-13): it only sees
+    /// speakers that are selected and unmuted, so with every speaker muted or
+    /// an app routed to a speaker of its own the glyph sat on play while music
+    /// played; and a chime or any app's sound read as playing. Asked from our
+    /// own process, MediaRemote answers "not playing" for everything, which is
+    /// why the real state comes through a helper running in `/usr/bin/perl`.
     ///
     /// TRAP: the backend emits levels only while someone asks for them, and the
     /// popover asks only while it is open. A bar that relied on the popover's
@@ -156,16 +170,24 @@ final class TouchBarFullBar: NSObject, NSTouchBarDelegate {
         // level, so a quiet passage doesn't read as a stop.
         guard rms > 0.002 else { return }
         lastAudibleAt = CACurrentMediaTime()
-        setPlaying(true)
+        setAudioGuess(true)
     }
 
-    private func setPlaying(_ playing: Bool) {
+    private func setAudioGuess(_ playing: Bool) {
+        guard playing != audioGuess else { return }
+        audioGuess = playing
+        playing ? startSilenceTimer() : stopSilenceTimer()
+        refreshGlyph()
+    }
+
+    private func refreshGlyph() {
+        let fromMacOS = nowPlaying.isPlaying != nil
+        let playing = nowPlaying.isPlaying ?? audioGuess
         guard playing != isPlaying else { return }
         isPlaying = playing
-        notePlaybackStarted(playing)
+        notePlaybackStarted(playing, noticedAfterSilenceHold: !fromMacOS && !playing)
         playPauseButton?.image = NSImage(
             systemSymbolName: playPauseSymbol, accessibilityDescription: "Play or pause")
-        playing ? startSilenceTimer() : stopSilenceTimer()
     }
 
     /// Hysteresis: brief gaps between tracks, or a quiet beat, must not flap
@@ -175,7 +197,7 @@ final class TouchBarFullBar: NSObject, NSTouchBarDelegate {
         let timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, CACurrentMediaTime() - self.lastAudibleAt >= Self.silenceHold else { return }
-                self.setPlaying(false)
+                self.setAudioGuess(false)
             }
         }
         // Loose: this is a glyph, not a deadline — let the run loop coalesce it.
@@ -197,7 +219,7 @@ final class TouchBarFullBar: NSObject, NSTouchBarDelegate {
     /// pulses after sound starts or stops leaving the Mac while a slow output
     /// is in the room (a Cast receiver is ~5 s behind), until it catches up. With
     /// Reduce Motion on it holds at half opacity instead of pulsing. The glyph
-    /// is untouched: play versus pause still follows the audio level above.
+    /// is untouched: play versus pause still follows ``refreshGlyph()``.
     func setAwaitingPlayback(_ waiting: Bool) {
         speakerStillConnecting = waiting
         reconcileAwaitingPlayback()
@@ -206,9 +228,10 @@ final class TouchBarFullBar: NSObject, NSTouchBarDelegate {
     /// Sound has started or stopped leaving the Mac. With a slow output in the
     /// room, that output catches up only after its delay: it starts sounding
     /// that much later, and keeps playing its buffer that much longer after a
-    /// stop. Pulse until it has caught up. A stop is noticed only after
-    /// `silenceHold` of quiet, so that much of the delay has already passed.
-    private func notePlaybackStarted(_ playing: Bool) {
+    /// stop. Pulse until it has caught up. A stop read from the audio level is
+    /// noticed only after `silenceHold` of quiet, so that much of the delay has
+    /// already passed; macOS reports a pause at once.
+    private func notePlaybackStarted(_ playing: Bool, noticedAfterSilenceHold: Bool) {
         startWaitTimer?.invalidate()
         startWaitTimer = nil
         reconcileAwaitingPlayback()
@@ -218,7 +241,7 @@ final class TouchBarFullBar: NSObject, NSTouchBarDelegate {
         slowOutputDelay? { [weak self] slow in
             // A later flip owns the pulse; this answer is stale.
             guard let self, flip == self.flipCount, let slow else { return }
-            let delay = (playing ? slow : slow - Self.silenceHold) - (CACurrentMediaTime() - asked)
+            let delay = (noticedAfterSilenceHold ? slow - Self.silenceHold : slow) - (CACurrentMediaTime() - asked)
             guard delay > 0 else { return }
             self.startWaitTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
                 MainActor.assumeIsolated {

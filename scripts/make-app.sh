@@ -634,6 +634,18 @@ if ! otool -l "$MACOS_DIR/$EXECUTABLE" | grep -A2 LC_RPATH | grep -q '@executabl
   install_name_tool -add_rpath "@executable_path/../Frameworks" "$MACOS_DIR/$EXECUTABLE"
 fi
 
+# --- Now-playing helper library ----------------------------------------------
+# Loaded by /usr/bin/perl, not by Audiout, so the Touch Bar can read macOS's
+# real playing state (why: AudioutCore/Helpers/AudioutNowPlaying.m). Both
+# architectures, because perl runs as whichever the Mac is. Compiled here and
+# not by SwiftPM: nothing in the package links it. The Frameworks codesign
+# loop below signs it with the other dylibs.
+echo "==> Compiling libAudioutNowPlaying.dylib"
+xcrun clang -dynamiclib -fobjc-arc -arch arm64 -arch x86_64 -mmacosx-version-min="$MIN_MACOS" \
+  -framework Foundation -Wall -Werror \
+  "$REPO_ROOT/AudioutCore/Helpers/AudioutNowPlaying.m" \
+  -o "$FRAMEWORKS_DIR/libAudioutNowPlaying.dylib"
+
 # --- App icon --------------------------------------------------------------
 # The official icon is authored in Icon Composer (scripts/Audiout.icon) as a
 # Liquid Glass icon. Compiling that bundle into the real Liquid Glass asset

@@ -44,6 +44,19 @@ public final class MembershipRowView: NSView {
     /// member (`apply`); with a record it always shows the status line (when
     /// unavailable) plus the Mixer-visibility context (`applyPresentation`).
     private let unavailableLabel = NSTextField(labelWithString: "")
+    /// Whether `apply`/`applyPresentation` last decided the caption has text to show.
+    private var statusCaptionWanted = false
+
+    /// False hides the trailing status text whatever the row's status, for a
+    /// host whose section heading already says it ("Not connected").
+    /// Accessibility labels are unaffected.
+    public var showsStatusCaption = true {
+        didSet { updateStatusCaptionVisibility() }
+    }
+
+    private func updateStatusCaptionVisibility() {
+        unavailableLabel.isHidden = !(statusCaptionWanted && showsStatusCaption)
+    }
 
     /// The checkbox's DRAWN skin on `.warmPane` (Warm Signal v4 §Call-1): a
     /// non-interactive node disc centred on the real checkbox. Built for every
@@ -269,7 +282,8 @@ public final class MembershipRowView: NSView {
         nameLabel.stringValue = device.name
         applyInk()
 
-        unavailableLabel.isHidden = device.isAvailable
+        statusCaptionWanted = !device.isAvailable
+        updateStatusCaptionVisibility()
         unavailableLabel.stringValue = device.kind == .bluetooth ? "Not connected" : "Unavailable"
 
         setAccessibilityLabel(
@@ -286,7 +300,8 @@ public final class MembershipRowView: NSView {
         guard let record else { return }
         let status = record.isAvailable ? "" : record.status.text
         unavailableLabel.stringValue = status
-        unavailableLabel.isHidden = status.isEmpty
+        statusCaptionWanted = !status.isEmpty
+        updateStatusCaptionVisibility()
         unavailableLabel.toolTip = unavailableLabel.stringValue
         nameLabel.toolTip = record.secondaryText
         if record.kind == nil {
@@ -297,6 +312,9 @@ public final class MembershipRowView: NSView {
     }
 
     public var test_presentationText: String { unavailableLabel.stringValue }
+
+    /// Whether the trailing status text is on screen.
+    public var test_statusCaptionVisible: Bool { !unavailableLabel.isHidden }
 
     /// Re-announce the checkbox's VERB from the CURRENT membership state. It
     /// used to be written once in ``apply(device:checked:iconSymbolName:)`` and

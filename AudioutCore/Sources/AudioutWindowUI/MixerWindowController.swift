@@ -17,6 +17,7 @@ public final class MixerWindowController {
     private let groupController: GroupController
     private let speakerLibrary: SpeakerLibraryController
     private let ownsSpeakerLibrary: Bool
+    private let settings: AppSettings
 
     /// Resolves/persists per-device icon overrides, shared with every child
     /// pane so the sidebar, editor/creation checklists, and the detail pane all
@@ -96,6 +97,7 @@ public final class MixerWindowController {
                settings: AppSettings = AppSettings(),
                speakerLibrary: SpeakerLibraryController? = nil) {
         self.groupController = groupController
+        self.settings = settings
         self.ownsSpeakerLibrary = speakerLibrary == nil
         self.speakerLibrary = speakerLibrary ?? SpeakerLibraryController(loadPersisted: false)
         self.deviceIconController = deviceIconController
@@ -236,6 +238,13 @@ public final class MixerWindowController {
         }
         scenesSidebarViewController.onSelect = { [weak self] id in self?.showEditor(for: id) }
         scenesSidebarViewController.onAddScene = { [weak self] in self?.presentCreateSheet(preselected: []) }
+        scenesSidebarViewController.onAddSuggested = { [weak self] suggestion in self?.addSuggested(suggestion) }
+        scenesSidebarViewController.onHideSuggestions = { [weak self] in
+            guard let self else { return }
+            self.settings.scenesSuggestionsHidden = true
+            Analytics.capture("scene:suggestions_hidden")
+            self.reloadScenesSidebar()
+        }
         scenesSidebarViewController.onRequestRename = { [weak self] id in
             guard let self, self.showEditor(for: id) else { return }
             self.editorViewController.focusRenameField()
@@ -741,9 +750,44 @@ public final class MixerWindowController {
 
     private func reloadScenesSidebar() {
         let rows = sceneRows()
-        guard rows != lastSceneRows else { return }
-        scenesSidebarViewController.reload(scenes: rows)
-        lastSceneRows = rows
+        if rows != lastSceneRows {
+            scenesSidebarViewController.reload(scenes: rows)
+            lastSceneRows = rows
+        }
+        let records = speakerLibrary.records
+        scenesSidebarViewController.setSuggestions(ScenesSidebarViewController.Suggestion.list(
+            sceneMemberSets: groupController.groups.map(\.memberIDs),
+            connectedIDs: records.filter { $0.status == .connected }.map(\.id),
+            availableIDs: records.filter(\.isAvailable).map(\.id),
+            hidden: settings.scenesSuggestionsHidden))
+        let active = groupController.activeGroupID.flatMap { id in groupController.groups.first { $0.id == id } }
+        scenesSidebarViewController.setPlaying(active.map { scene in
+            ScenesSidebarViewController.Playing.make(sceneName: scene.name, memberIDs: scene.memberIDs,
+                speakers: records.map { .init(id: $0.id, name: $0.displayName, statusText: $0.status.text,
+                                              isReachable: $0.isAvailable) })
+        })
+    }
+
+    /// Save a suggested scene and open its page. Never plays it.
+    private func addSuggested(_ suggestion: ScenesSidebarViewController.Suggestion) {
+        let titleTaken = groupController.groups.contains {
+            $0.name.compare(suggestion.title, options: .caseInsensitive) == .orderedSame
+        }
+        let name = titleTaken ? groupController.nextDefaultGroupName() : suggestion.title
+        do {
+            let result = try groupController.createGroup(name: name, memberIDs: suggestion.memberIDs)
+            Analytics.capture("scene:created", [
+                "source": "suggested",
+                "member_count": String(suggestion.memberIDs.count),
+                "already_existed": result.alreadyExisted ? "true" : "false",
+            ])
+            refreshAll()
+            showEditor(for: result.group.id)
+        } catch {
+            GroupEditorViewController.presentPersistFailureAlert(
+                message: "Couldn\u{2019}t create the scene.", over: scenesSplitViewController.view.window)
+            refreshAll()
+        }
     }
 
     private func refreshScenes(devices: [Device]) {
@@ -966,9 +1010,10 @@ public final class MixerWindowController {
 // MARK: - ContentPaneHostViewController
 
 /// Hosts a swapped content pane plus, when given one, a persistent footer
-/// caption pinned beneath it. Two instances: the Scenes screen's root (with
-/// the footer) and the Speakers screen's content beside the sidebar (without
-/// one). `setContent(_:)` swaps the inner child view controller; this host
+/// caption pinned beneath it, parted from the pane by a full-width 1 pt
+/// hairline rule. Two instances: the Scenes screen's root (with the footer)
+/// and the Speakers screen's content beside the sidebar (without one).
+/// `setContent(_:)` swaps the inner child view controller; this host
 /// controller itself is never swapped, so the footer never moves.
 final class ContentPaneHostViewController: NSViewController {
 
@@ -985,7 +1030,7 @@ final class ContentPaneHostViewController: NSViewController {
     /// The container the swapped child view fills; sits above the footer.
     private let contentContainer = NSView()
 
-    /// Gap between the swapped content pane's bottom and the footer caption.
+    /// Gap between the rule above the footer and the footer caption.
     private static let footerGap: CGFloat = 6
     /// Gap between the footer caption and the pane's bottom edge.
     private static let footerBottomInset: CGFloat = 8
@@ -1019,9 +1064,15 @@ final class ContentPaneHostViewController: NSViewController {
             footerLabel.alignment = .center
             footerLabel.lineBreakMode = .byTruncatingTail
             root.addSubview(footerLabel)
+            let footerRule = RuleView(tone: .hairline)
+            footerRule.translatesAutoresizingMaskIntoConstraints = false
+            root.addSubview(footerRule)
             constraints += [
-                contentContainer.bottomAnchor.constraint(equalTo: footerLabel.topAnchor,
-                                                         constant: -Self.footerGap),
+                contentContainer.bottomAnchor.constraint(equalTo: footerRule.topAnchor),
+                footerRule.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+                footerRule.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+                footerRule.heightAnchor.constraint(equalToConstant: 1),
+                footerLabel.topAnchor.constraint(equalTo: footerRule.bottomAnchor, constant: Self.footerGap),
                 footerLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 8),
                 footerLabel.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -8),
                 footerLabel.bottomAnchor.constraint(equalTo: root.bottomAnchor,
@@ -1050,14 +1101,14 @@ final class ContentPaneHostViewController: NSViewController {
 
     /// How much of this pane's height the persistent footer strip takes,
     /// leaving the rest to the swapped content pane. Derived from the real
-    /// caption's fitting height plus the two gaps its constraints use — the
+    /// caption's fitting height plus the 1 pt rule and the two gaps its constraints use — the
     /// height budget a content pane has to fit inside is
     /// `screen content height − THIS`.
     var test_chromeHeight: CGFloat {
         loadViewIfNeeded()
         view.layoutSubtreeIfNeeded()
         guard let footerLabel else { return 0 }
-        return footerLabel.fittingSize.height + Self.footerGap + Self.footerBottomInset
+        return 1 + footerLabel.fittingSize.height + Self.footerGap + Self.footerBottomInset
     }
 
     /// Swap the hosted child, re-parenting it as a real child controller (not

@@ -5,7 +5,8 @@ import AudioutCore
 import AudioutSharedUI
 
 /// A scene page with an icon well and identity glow, editable name and speaker count.
-/// Below the header, a Speakers heading introduces one card of membership rows.
+/// Below the header, membership rows sit in three headed sections: In this scene,
+/// Available and Not connected, each showing 4 rows until expanded.
 /// The Delete band sits beside the saved-as-you-go note; edits write through GroupController.
 /// The page provides no exit controls.
 public final class GroupEditorViewController: NSViewController {
@@ -39,15 +40,22 @@ public final class GroupEditorViewController: NSViewController {
         return label
     }()
     private lazy var header = PageHeaderView(icon: iconWell, title: nameField, caption: countLabel)
-    private let membershipStack = WellRepaintingStackView()
-    /// THIS PAGE'S ONE INSTRUMENT, so it is the one `.card` here — a `raised`
-    /// fill with a `containerEdge` edge behind the Speakers checklist, plus
-    /// the inter-row rules in the same tone. Sits BEHIND `membershipStack` in
-    /// z-order.
+    /// The "In this scene" section's card — a `raised` fill with a
+    /// `containerEdge` edge behind the member rows, plus the inter-row rules
+    /// in the same tone.
     /// NAME IS LOAD-BEARING: `GroupsInkTemperatureTests` reaches this stored
     /// property by reflection (the type is internal, the property is private)
     /// to sample the real drawn fill/divider colours.
     private let membershipWell = GroupedSectionView()
+    /// The three speaker sections, top to bottom in `Kind.allCases` order.
+    private lazy var sectionViews: [SceneSpeakerSections.Kind: SceneSpeakerSectionView] = [
+        .inScene: SceneSpeakerSectionView(card: membershipWell),
+        .available: SceneSpeakerSectionView(),
+        .notConnected: SceneSpeakerSectionView(),
+    ]
+    /// Sections the user expanded past the row limit. In memory only; a
+    /// switch to another scene collapses them all.
+    private var expandedSections: Set<SceneSpeakerSections.Kind> = []
     private let deleteButton = NSButton()
     /// The pane's scroll view (roadmap 039) — see the note in ``loadView()``.
     /// Held so the `test_*` seams can measure the document without walking the
@@ -181,15 +189,17 @@ public final class GroupEditorViewController: NSViewController {
 
         reassuranceLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        let speakersLabel = NSTextField(labelWithString: "Speakers")
-        speakersLabel.translatesAutoresizingMaskIntoConstraints = false
-        speakersLabel.textColor = Tokens.Color.label2
-        speakersLabel.setAccessibilityHeading()
-
-        membershipStack.translatesAutoresizingMaskIntoConstraints = false
-        membershipStack.orientation = .vertical
-        membershipStack.alignment = .leading
-        membershipStack.spacing = 6
+        let sectionsStack = NSStackView()
+        sectionsStack.orientation = .vertical
+        sectionsStack.alignment = .leading
+        sectionsStack.spacing = GroupsPaneLayout.sectionGap
+        sectionsStack.detachesHiddenViews = true
+        for kind in SceneSpeakerSections.Kind.allCases {
+            guard let section = sectionViews[kind] else { continue }
+            section.onToggleExpanded = { [weak self] in self?.toggleSection(kind) }
+            sectionsStack.addArrangedSubview(section)
+            section.widthAnchor.constraint(equalTo: sectionsStack.widthAnchor).isActive = true
+        }
 
         deleteButton.translatesAutoresizingMaskIntoConstraints = false
         deleteButton.title = "Delete scene…"
@@ -200,31 +210,19 @@ public final class GroupEditorViewController: NSViewController {
 
         let container = WellRepaintingView()
         container.membershipWell = membershipWell
-        membershipStack.membershipWell = membershipWell
         // The form column: symmetric margins off the pane, ELASTIC up to
         // `GroupsPaneLayout.contentMaxWidth`. Everything hangs off this
         // column's edges rather than the container's.
         let column = NSView()
         column.translatesAutoresizingMaskIntoConstraints = false
 
-        // Added FIRST so it sits behind every row (T5: a recessed background +
-        // hairline dividers behind the checklist, which otherwise carries no
-        // surface at all — measured ~1.06:1 dark / ~1.08:1 light against
-        // `panel`, an invisible boundary). Non-interactive (`hitTest` always
-        // nil), so it never intercepts a row's click.
-        // The section spans the column's full width (rail gutter included), so
-        // its dividers inset by the same gutter reserve every child uses.
-        membershipWell.translatesAutoresizingMaskIntoConstraints = false
-        membershipWell.radiusOverride = Tokens.Layout.Radius.row
-        membershipWell.contentLeadingInset = GroupsPaneLayout.contentLeadingInset
-        column.addSubview(membershipWell)
         // Below the rename field's 240 width preference, so the count caption
         // never pulls the field towards its own width.
         header.textStack.setHuggingPriority(NSLayoutConstraint.Priority(230), for: .horizontal)
         // The identity light sits behind the well it belongs to.
         iconGlow.translatesAutoresizingMaskIntoConstraints = false
         header.addSubview(iconGlow, positioned: .below, relativeTo: iconWell)
-        for v in [header, speakersLabel, membershipStack] {
+        for v in [header, sectionsStack] {
             v.translatesAutoresizingMaskIntoConstraints = false
             column.addSubview(v)
         }
@@ -331,38 +329,13 @@ public final class GroupEditorViewController: NSViewController {
             nameField.widthAnchor.constraint(greaterThanOrEqualToConstant: Self.titleFieldMinWidth),
             titleWidth,
 
-            // Sits BETWEEN the two sections, on bare pane — the gap below the
-            // header section's bottom border, above the list section's top.
-            speakersLabel.topAnchor.constraint(equalTo: header.bottomAnchor,
+            // The sections span the column; each ends at its card's bottom
+            // border, so the column's bottom is the last visible card's.
+            sectionsStack.topAnchor.constraint(equalTo: header.bottomAnchor,
                                                constant: GroupsPaneLayout.sectionGap),
-            speakersLabel.leadingAnchor.constraint(equalTo: column.leadingAnchor,
-                                                   constant: GroupsPaneLayout.railFreeContentLeadingInset),
-
-            // Each row keeps its membership gutter separately from the header's
-            // shared inset. Rows FILL the section's width
-            // (`buildRows` pins each row to the stack) so a row's trailing
-            // annotation lands at the section's own inset edge instead of
-            // wherever the widest device name happens to end.
-            // The container extends `verticalPadding` ABOVE the first row, so
-            // the VISIBLE gap from the "Speakers" label to the container's top
-            // border is `labelToSectionGap` and this constraint carries the
-            // padding on top of it.
-            membershipStack.topAnchor.constraint(
-                equalTo: speakersLabel.bottomAnchor,
-                constant: GroupsPaneLayout.labelToSectionGap + GroupedSectionView.verticalPadding),
-            membershipStack.leadingAnchor.constraint(equalTo: column.leadingAnchor),
-            membershipStack.trailingAnchor.constraint(
-                equalTo: column.trailingAnchor, constant: -GroupsPaneLayout.contentTrailingInset),
-            membershipStack.bottomAnchor.constraint(equalTo: column.bottomAnchor),
-
-            // The membership card spans the column, with its nodes inside.
-            // Padding separates the first and last rows from the card's edge.
-            membershipWell.leadingAnchor.constraint(equalTo: column.leadingAnchor),
-            membershipWell.trailingAnchor.constraint(equalTo: column.trailingAnchor),
-            membershipWell.topAnchor.constraint(equalTo: membershipStack.topAnchor,
-                                                constant: -GroupedSectionView.verticalPadding),
-            membershipWell.bottomAnchor.constraint(equalTo: membershipStack.bottomAnchor,
-                                                   constant: GroupedSectionView.verticalPadding),
+            sectionsStack.leadingAnchor.constraint(equalTo: column.leadingAnchor),
+            sectionsStack.trailingAnchor.constraint(equalTo: column.trailingAnchor),
+            sectionsStack.bottomAnchor.constraint(equalTo: column.bottomAnchor),
 
             // ANCHORING TRAP: anchored to the COLUMN, not the container. It
             // used to hang off the container's leading edge, which was the
@@ -371,13 +344,11 @@ public final class GroupEditorViewController: NSViewController {
             // everything it belongs under.
             deleteButton.leadingAnchor.constraint(equalTo: column.leadingAnchor,
                                                   constant: GroupsPaneLayout.railFreeContentLeadingInset),
-            // The grouped-list container extends `verticalPadding` BELOW the
-            // last row, so the VISIBLE gap between its bottom border and the
-            // button is `actionBandGap` — wider than the gap between sections,
-            // so the destructive action reads as its own band.
+            // The column ends at the last card's bottom border, so the VISIBLE
+            // gap to the button is `actionBandGap` — wider than the gap between
+            // sections, so the destructive action reads as its own band.
             deleteButton.topAnchor.constraint(
-                equalTo: column.bottomAnchor,
-                constant: GroupsPaneLayout.actionBandGap + GroupedSectionView.verticalPadding),
+                equalTo: column.bottomAnchor, constant: GroupsPaneLayout.actionBandGap),
             // `==` against the DOCUMENT (roadmap 039). It used to be `<=`
             // against the pane, because pinning the button to the PANE's bottom
             // made the whole chain above it stretch to reach — the column grew,
@@ -456,6 +427,7 @@ public final class GroupEditorViewController: NSViewController {
         let switchedGroup = editingGroupID != group.id
         editingGroupID = group.id
         allDevices = devices
+        if switchedGroup { expandedSections = [] }
 
         // NEVER overwrite a name being typed. The host's refresh arrives on
         // every backend event, and writing `stringValue` while the field
@@ -537,13 +509,17 @@ public final class GroupEditorViewController: NSViewController {
 
     /// Recompute `candidateDevices` from `allDevices` — every device, an
     /// unavailable one offered whether or not it is a member — and rebuild
-    /// the membership rows from that list. Called on `show` and after every
-    /// membership toggle.
+    /// the membership rows from that list, then re-sort them into the three
+    /// sections. Called on `show` and after every membership toggle.
     ///
     /// REUSES the existing rows whenever the candidate ID SEQUENCE is
-    /// unchanged — only the list's membership/labels moved, so refreshing each
-    /// row in place keeps the very view instances the pointer, the keyboard
-    /// focus and any in-flight click are attached to. A changed sequence (a
+    /// unchanged — only the list's membership/labels moved, so each row keeps
+    /// its view instance and any in-flight click. A section whose rows change
+    /// unmounts and mounts all of them again, which drops keyboard focus on
+    /// the window, and the window ignores Tab. So focus held inside any row
+    /// is noted first, a collapsed section that row would land past the first
+    /// rows of expands so it stays mounted, and the same view gets focus back
+    /// afterwards; with no focused row nothing expands. A changed sequence (a
     /// device appeared or vanished) still falls through to the full rebuild.
     private func rebuildCandidates(memberSet: Set<String>) {
         // Every device, unavailable ones included (owner's call, 2026-08-28).
@@ -554,6 +530,15 @@ public final class GroupEditorViewController: NSViewController {
             return
         }
         candidateDevices = newCandidates
+        let window = view.window
+        let focused = (window?.firstResponder as? NSView).flatMap { responder in
+            rowsByID.first { responder.isDescendant(of: $0.value) }.map { (id: $0.key, view: responder) }
+        }
+        if let focused,
+           let (kind, ids) = sectionIDs(memberSet: memberSet).first(where: { $0.value.contains(focused.id) }),
+           let index = ids.firstIndex(of: focused.id), index >= SceneSpeakerSections.rowLimit {
+            expandedSections.insert(kind)
+        }
         for device in newCandidates {
             guard let row = rowsByID[device.id] else { continue }
             row.apply(device: device,
@@ -571,7 +556,39 @@ public final class GroupEditorViewController: NSViewController {
         // `apply` re-enables the checkbox (visibility policy is the host's
         // job), so the pinning has to run AFTER it, exactly as in `buildRows`.
         pinSoleMember(memberSet: memberSet)
-        membershipWell.rows = candidateDevices.compactMap { rowsByID[$0.id] }
+        applySections(memberSet: memberSet)
+        if let window, let focused, focused.view.window === window, window.firstResponder !== focused.view {
+            window.makeFirstResponder(focused.view)
+        }
+    }
+
+    /// Hand each section its rows: members to "In this scene" whatever their
+    /// availability, other speakers to "Available" or "Not connected". The
+    /// "Not connected" heading already says what the trailing status text
+    /// would, so those rows drop it.
+    private func applySections(memberSet: Set<String>) {
+        let idsByKind = sectionIDs(memberSet: memberSet)
+        for kind in SceneSpeakerSections.Kind.allCases {
+            let rows = (idsByKind[kind] ?? []).compactMap { rowsByID[$0] }
+            for row in rows { row.showsStatusCaption = kind != .notConnected }
+            sectionViews[kind]?.apply(kind: kind, rows: rows, expanded: expandedSections.contains(kind))
+        }
+    }
+
+    /// The candidate ids each section holds for `memberSet`, in row order.
+    private func sectionIDs(memberSet: Set<String>) -> [SceneSpeakerSections.Kind: [String]] {
+        let devicesByID = Dictionary(uniqueKeysWithValues: candidateDevices.map { ($0.id, $0) })
+        return SceneSpeakerSections.partition(
+            candidateDevices.map(\.id), members: memberSet,
+            isAvailable: { id in
+                presentationByID[id]?.isAvailable ?? devicesByID[id]?.isAvailable ?? false
+            })
+    }
+
+    /// A section's "See all" / "Show fewer": flip its flag and re-apply.
+    private func toggleSection(_ kind: SceneSpeakerSections.Kind) {
+        if expandedSections.contains(kind) { expandedSections.remove(kind) } else { expandedSections.insert(kind) }
+        applySections(memberSet: Set(editingGroup?.memberIDs ?? []))
     }
 
     /// Pin the sole remaining member: a group needs at least one device, so
@@ -583,9 +600,10 @@ public final class GroupEditorViewController: NSViewController {
             false, tooltip: "A scene needs at least one speaker. Use \u{201C}Delete scene\u{2026}\u{201D} to remove it.")
     }
 
-    /// (Re)build the membership row list, checking members of `memberSet`.
+    /// (Re)build a row for every candidate, checking members of `memberSet`;
+    /// the sections decide which rows are mounted.
     private func buildRows(memberSet: Set<String>) {
-        for v in membershipStack.arrangedSubviews { membershipStack.removeArrangedSubview(v); v.removeFromSuperview() }
+        for row in rowsByID.values { row.removeFromSuperview() }
         rowsByID.removeAll()
         for device in candidateDevices {
             let row = MembershipRowView(
@@ -598,19 +616,9 @@ public final class GroupEditorViewController: NSViewController {
                 self?.membershipToggled(deviceID: deviceID, isChecked: isChecked)
             }
             rowsByID[device.id] = row
-            membershipStack.addArrangedSubview(row)
-            // Rows FILL the section (the stack is pinned to both of the
-            // column's edges) instead of sizing to their own intrinsic width —
-            // otherwise the trailing "Unavailable" annotation lands wherever
-            // the widest device name happens to end, and the list reads as a
-            // narrow strip inside a wide box.
-            row.widthAnchor.constraint(equalTo: membershipStack.widthAnchor).isActive = true
         }
         pinSoleMember(memberSet: memberSet)
-        // T5: re-point the well at the CURRENT rows so its hairlines land
-        // between whatever's actually in the stack now (a rebuild can add or
-        // drop rows — an unchecked unavailable device disappears).
-        membershipWell.rows = candidateDevices.compactMap { rowsByID[$0.id] }
+        applySections(memberSet: memberSet)
     }
 
     // MARK: Actions
@@ -818,7 +826,8 @@ public final class GroupEditorViewController: NSViewController {
         }
         guard saveOrReport(group) else { return }   // failure re-renders from the model
         Analytics.capture("scene:membership_changed", ["added": isChecked ? "true" : "false"])
-        // Rebuild: an unchecked unavailable device drops out of the list.
+        // Re-sort: the toggled row moves to its new section, keeping keyboard
+        // focus (``rebuildCandidates(memberSet:)``).
         rebuildCandidates(memberSet: Set(group.memberIDs))
         countLabel.roll(to: Self.speakerCount(group.memberIDs.count))
         onDidEditGroup?()
@@ -1165,18 +1174,40 @@ public final class GroupEditorViewController: NSViewController {
     /// coordinates.
     public var test_headerTextBlockFrame: NSRect { header.frames(in: view).textBlock }
 
-    /// T5: the number of rows currently fed to the checklist's recessed
-    /// background (`GroupedSectionView.rows`) — mirrors `candidateDevices`
-    /// when the well is correctly kept in sync with the row rebuild.
-    public var test_membershipWellRowCount: Int { membershipWell.rows.count }
+    /// T5: the number of rows currently fed to the three sections' cards
+    /// (`GroupedSectionView.rows`), toggle rows included.
+    public var test_membershipWellRowCount: Int {
+        sectionViews.values.reduce(0) { $0 + $1.test_card.rows.count }
+    }
 
-    /// T5: whether the well sits BEHIND the row stack in the column's
-    /// z-order (so it can never intercept a row's click).
+    /// T5: whether every section's card sits BEHIND its row stack in z-order
+    /// (so it can never intercept a row's click).
     public var test_membershipWellIsBehindStack: Bool {
-        guard let column = membershipWell.superview,
-              let wellIndex = column.subviews.firstIndex(of: membershipWell),
-              let stackIndex = column.subviews.firstIndex(of: membershipStack) else { return false }
-        return wellIndex < stackIndex
+        sectionViews.values.allSatisfy(\.test_cardIsBehindStack)
+    }
+
+    /// The device ids mounted in `kind`'s section, in order; empty when hidden.
+    func test_sectionRowIDs(_ kind: SceneSpeakerSections.Kind) -> [String] {
+        guard let section = sectionViews[kind], !section.isHidden else { return [] }
+        return section.test_mountedRowIDs
+    }
+
+    func test_sectionIsHidden(_ kind: SceneSpeakerSections.Kind) -> Bool {
+        sectionViews[kind]?.isHidden ?? true
+    }
+
+    func test_sectionCountText(_ kind: SceneSpeakerSections.Kind) -> String? {
+        sectionViews[kind]?.test_countText
+    }
+
+    /// The section's toggle title, or nil when it has no toggle.
+    func test_sectionToggleTitle(_ kind: SceneSpeakerSections.Kind) -> String? {
+        sectionViews[kind]?.test_toggleTitle
+    }
+
+    /// Click the section's "See all" / "Show fewer" button.
+    func test_toggleSection(_ kind: SceneSpeakerSections.Kind) {
+        sectionViews[kind]?.test_clickToggle()
     }
 
     /// True while the pane is wrapped in the scroll view roadmap 039 gave it

@@ -197,14 +197,18 @@ public final class VolumeHUDPanel: NSPanel {
             numberLabel.firstBaselineAnchor.constraint(equalTo: titleLabel.firstBaselineAnchor),
             numberLabel.leadingAnchor.constraint(greaterThanOrEqualTo: titleLabel.trailingAnchor, constant: 8),
 
-            leadingGlyph.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
+            leadingGlyph.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 13),
             leadingGlyph.centerYAnchor.constraint(equalTo: track.topAnchor,
                                                   constant: VolumeTrackView.trackHeight / 2),
             trailingGlyph.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
             trailingGlyph.centerYAnchor.constraint(equalTo: leadingGlyph.centerYAnchor),
 
-            track.leadingAnchor.constraint(equalTo: leadingGlyph.trailingAnchor, constant: 8),
-            track.trailingAnchor.constraint(equalTo: trailingGlyph.leadingAnchor, constant: -8),
+            // Owner's layout (Figma "Volume HUD", 2026-12-13): the track sits at
+            // x 30–240, a fixed 210 pt, not stretched between the glyphs. The
+            // glyph insets (13, 16) put the drawn symbols at x 16 and ending
+            // at x 271: their image views are wider than the symbols.
+            track.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 30),
+            track.widthAnchor.constraint(equalToConstant: 210),
             track.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 10),
             track.heightAnchor.constraint(equalToConstant: VolumeTrackView.totalHeight),
         ])
@@ -326,7 +330,7 @@ public final class VolumeHUDPanel: NSPanel {
 private final class VolumeTrackView: NSView {
 
     static let trackHeight: CGFloat = 5
-    private static let markGap: CGFloat = 4
+    private static let markGap: CGFloat = 1
     private static let markWidth: CGFloat = 1.5
     private static let markHeight: CGFloat = 4
     static let totalHeight = trackHeight + markGap + markHeight

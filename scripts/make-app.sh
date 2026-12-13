@@ -1066,6 +1066,13 @@ if [ -n "${SPARKLE_FEED_URL:-}" ] || [ -n "${SPARKLE_ED_PUBLIC_KEY:-}" ]; then
   plutil -insert SUPublicEDKey -string "$SPARKLE_ED_PUBLIC_KEY" "$PLIST"
   plutil -extract SUFeedURL raw -o - "$PLIST" >/dev/null || { echo "ERROR: SUFeedURL missing from Info.plist" >&2; exit 1; }
   plutil -extract SUPublicEDKey raw -o - "$PLIST" >/dev/null || { echo "ERROR: SUPublicEDKey missing from Info.plist" >&2; exit 1; }
+  # Check daily without first asking permission, and download in the
+  # background; Sparkle installs a downloaded update when the app quits.
+  # AppDelegate's `willInstallUpdateOnQuit` asks the user to restart now or
+  # later. A user who already answered Sparkle's own "check automatically?"
+  # question keeps that answer: these are defaults, and the stored choice wins.
+  plutil -insert SUEnableAutomaticChecks -bool YES "$PLIST"
+  plutil -insert SUAutomaticallyUpdate -bool YES "$PLIST"
 else
   echo "==> Skipping Sparkle appcast keys (set SPARKLE_FEED_URL + SPARKLE_ED_PUBLIC_KEY for an updating release build)"
 fi

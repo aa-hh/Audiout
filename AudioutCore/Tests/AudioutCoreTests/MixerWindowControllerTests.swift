@@ -400,6 +400,56 @@ import AppKit
         #expect(window.test_scenesSidebar.selectedSceneID == attic.id)
     }
 
+    // Saving other members, activating the scene, or not opening its page turns it red.
+    @Test func clickingASuggestionSavesThatSceneWithoutPlayingIt() async throws {
+        let (window, controller, backend) = try await makeWindow()
+        let inRange = backend.devices.filter { $0.isAvailable || $0.connectionState == .connected }.map(\.id)
+        #expect(window.test_scenesSidebar.test_suggestionTitles.contains("All in range"))
+        window.test_scenesSidebar.test_clickSuggestion(title: "All in range")
+        let created = try #require(controller.groups.first)
+        #expect(controller.groups.count == 1)
+        #expect(created.name == "All in range")
+        #expect(created.memberIDs.count == inRange.count)
+        #expect(Set(created.memberIDs) == Set(inRange))
+        #expect(window.test_isShowingEditor)
+        #expect(window.test_editor.editingGroupID == created.id)
+        #expect(controller.activeGroupID == nil)
+    }
+
+    // Offering suggestions once there are 2 scenes turns it red.
+    @Test func twoScenesHaveNoSuggestions() async throws {
+        let (window, controller, backend) = try await makeWindow()
+        #expect(!window.test_scenesSidebar.test_suggestionTitles.isEmpty)
+        try controller.createGroup(name: "Kitchen", memberIDs: ["office"], memberVolumes: [:])
+        try controller.createGroup(name: "Attic", memberIDs: ["sonos-move"], memberVolumes: [:])
+        window.update(devices: backend.devices)
+        #expect(window.test_scenesSidebar.test_suggestionTitles.isEmpty)
+    }
+
+    // Not saving "Hide", or a new controller ignoring the saved flag, turns it red.
+    @Test func hidingSuggestionsPersistsAcrossControllers() async throws {
+        let (window, controller, backend) = try await makeWindow()
+        #expect(!window.test_scenesSidebar.test_suggestionTitles.isEmpty)
+        window.test_scenesSidebar.test_clickHideSuggestions()
+        #expect(AppSettings(defaults: isolatedDefaults).scenesSuggestionsHidden)
+        #expect(window.test_scenesSidebar.test_suggestionTitles.isEmpty)
+        let second = MixerWindowController(groupController: controller, settings: AppSettings(defaults: isolatedDefaults))
+        second.test_isVisibleOverride = true
+        second.update(devices: backend.devices)
+        #expect(second.test_scenesSidebar.test_suggestionTitles.isEmpty)
+    }
+
+    // Building the playing block from anything but Main Audio's active scene turns it red.
+    @Test func thePlayingBlockFollowsMainAudio() async throws {
+        let (window, controller, backend) = try await makeWindow()
+        #expect(window.test_scenesSidebar.test_playingIsHidden)
+        let saved = try makeGroup1(controller)
+        controller.setMainOut(.group(id: saved.id))
+        window.update(devices: backend.devices)
+        #expect(!window.test_scenesSidebar.test_playingIsHidden)
+        #expect(window.test_scenesSidebar.test_playingTexts.dropFirst().first == "Group 1")
+    }
+
     // Turns red when a deep link to the Overview plate stops showing the Overview or stops lighting its row.
     @Test func selectingTheSpeakersPlateShowsTheSpeakersPage() async throws {
         let (window, _, _) = try await makeWindow()

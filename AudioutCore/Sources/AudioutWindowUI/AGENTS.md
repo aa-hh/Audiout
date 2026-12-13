@@ -30,6 +30,7 @@ Speakers and Scenes configuration: no window or backend.
 - `SidebarViewController` → Speaker list; cells and add button also serve Scenes.
 - `ScenesSidebarViewController` → Scene list beside the scene page.
 - `GroupEditorViewController` → Scene page: rename, membership, delete.
+- `SceneSpeakerSectionView` → One headed, capped speaker section on the scene page.
 - `ScenesEmptyPageViewController` → Empty page with one add action.
 - `GroupCreationSheetController` → Scene creation.
 - `DeviceDetailViewController` → Speaker page.

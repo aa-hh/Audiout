@@ -3250,10 +3250,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
                 log("level: \(id) rms \(rms)")
             }
             popoverController.updateLevel(rms, for: id)
-            // Drives our Touch Bar's play/pause glyph. Real now-playing state is
-            // gated (MediaRemote never calls back on macOS 27), and this is the
-            // one playback fact we own: we are tapping the audio, so we know
-            // whether any is flowing.
+            // The Touch Bar play/pause glyph's fallback, used only while
+            // macOS's own playing state is unavailable (see NowPlayingMonitor).
             if hasTouchBar { touchBarFullBar.noteAudioLevel(rms) }
             return
         case .appLevel(let bundleID, let rms):

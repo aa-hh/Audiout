@@ -443,12 +443,13 @@ well, the sync chip. A wash is never gold.
 
 **The Speakers tab's green.** `Tokens.Color.speakersAccent` (`#41B07A` dark /
 `#007835` light, Increase Contrast `#63D199` / `#03642B`) means the Mac can
-reach a speaker, and it also marks the tab's one add action. It has four
-placements, all on the Speakers tab: the Overview's "Available" label, each
-count tile's number above 0, the `plus.circle` glyph on "Pair Bluetooth
-speaker…", and the "Ready" or "Connected" word in a speaker page's caption. It
-is never selection, never a fill behind text in dark (white on the dark value
-measures 2.72:1), and never the Mixer or the sidebar. Its base values are
+reach a speaker, and it also marks the tab's one add action. It has five
+placements. Four are on the Speakers tab: the Overview's "Available" label,
+each count tile's number above 0, the `plus.circle` glyph on "Pair Bluetooth
+speaker…", and the "Ready" or "Connected" word in a speaker page's caption.
+The fifth is the `circle.fill` dot beside each reachable member in the Scenes
+sidebar's playing block. It is never selection, never a fill behind text in
+dark (white on the dark value measures 2.72:1), and never the Mixer. Its base values are
 `equalizer`'s, so the app has one green; the Increase Contrast pair is its own,
 and it is not on the accent dial. Against a 4.5:1 floor it measures, light,
 5.39 on `panel` and `raised` and 4.67 on `well` (7.04 / 6.10 with Increase
@@ -681,7 +682,8 @@ a speaker's page or Main Audio. Selection never activates a scene.
 Both host their pages in `ContentPaneHostViewController`, on `WarmPanelView`,
 with a 1 pt `hairline` rule under the title bar at the safe-area top.
 The sidebars run the full height. Only the Scenes page host adds a footer:
-one centred caption line in `label2`, 6 pt below the page and 8 pt above the
+a full-width 1 pt `hairline` rule (`RuleView`) under the page, then one
+centred caption line in `label2`, 6 pt below the rule and 8 pt above the
 window's bottom edge. The speaker page, Main Audio, selected-scene page
 and scene creation sheet use top-anchored scrolling columns capped at
 `GroupsPaneLayout.contentMaxWidth`, with `FlippedView` documents so content
@@ -1492,6 +1494,42 @@ selection pill and its text inks. With no scenes the sidebar reads
 with Rename… and Delete scene…, and ⌘⌫ to request deletion.
 Return on a selected scene row focuses the scene page's rename field.
 
+While there are fewer than 2 scenes and the user has not pressed Hide, a
+second heading, "Suggested scenes", follows the scene rows, in the same
+style, with a caption-size `TextLinkButton` "Hide" at its trailing end. Hide
+sets `AppSettings.scenesSuggestionsHidden` and nothing brings the block back.
+Under it sit up to two rows: "All connected" (`hifispeaker.2.fill`, every
+connected speaker) and "All in range" (`antenna.radiowaves.left.and.right`,
+every reachable speaker). A row whose set is empty or already a scene's is
+left out, and "All connected" is left out when it is the same set as "All in
+range". Each row has the sidebar icon, the title in `body` / `label`, an
+"N speakers" caption in `captionDigits` / `labelCool`, and a trailing
+borderless `plus` button. A click on the row or on the `plus` saves the
+scene under that title, or the next "Scene N" when a scene already has it,
+and opens its page without playing it. The rows are never selected. A
+wrapping note in `caption` / `labelCool` closes the block: "A scene plays to
+several speakers at once. Click one to save it. These go away after your
+second scene."
+
+The list scrolls above a fixed bottom section the list can never move or
+squeeze. Top to bottom: a 1 pt band of `shadow` at `insetShadeAlpha`, the
+stock separator, the playing block, and the Add scene bar. The playing block
+shows only while Main Audio plays a scene. It is a plain column, no fill and
+no outline, 16 pt in from each side: a gold `waveform` glyph (`goldText`)
+beside "Playing" in `captionEmphasized` / `labelCool`; the scene's name in
+`body` / `label`; "X of Y speakers available" ("speaker" when Y is 1) in
+`captionDigits` / `labelCool`; then one line per member, a small `circle.fill` dot in
+`speakersAccent` when the Mac can reach the speaker and `labelCool2` when it
+cannot, the name in `caption` / `label`, and its status word at the trailing
+edge in `caption` / `labelCool`, left out when it repeats the name, as
+"Missing speaker" does. A status too long for the line truncates before the
+name does. At most 4 member lines show, the cap a scene
+page section uses; a bigger scene adds "N more" in `caption` / `labelCool`
+for the members left out. Below a stock separator, "N more speakers available"
+and "N speakers not connected" in `captionDigits` / `labelCool` count the
+speakers outside the scene; a line whose count is 0 is left out, and so is
+the separator when both are.
+
 Every window page opens with one header, `PageHeaderView`
 (`AudioutSharedUI`): the 48 pt icon well, the name in `heading`, and an
 optional caption line in `labelCool`, the name and caption sitting as one
@@ -1533,13 +1571,27 @@ The Main Audio page has no caption, and its icon well is a plain picture with
 no edit badge. Below the Equalizer well sits the note "Applies to audio sent
 to speakers." in `noteLabel`'s style.
 
-Scene rows change membership without changing playback. Every available
-speaker has a warm name in `label` and glyph in `label2`, checked or not.
-The node is a gold disc for a member, a dormant ring for a non-member, and a
-dimmed disc for an unavailable member. Unreachable rows say "Unavailable"
-or "Not connected"; the sole member stays pinned so a scene cannot become
-empty. This Mac leads the candidate list. The header count and selected
-sidebar count update together, and changes save as they happen.
+Scene rows change membership without changing playback. They sit in three
+headed sections, each its own card: "In this scene" holds every member,
+reachable or not; "Available" and "Not connected" split the other speakers by
+whether the Mac can reach them. A section with no speakers is hidden. Each
+heading, in `label2`, carries its speaker count beside it in `captionDigits`
+and `labelCool`. A section shows 4 rows; past that, a gold `TextActionButton`
+row reads "See all N" and, once expanded, "Show fewer". Expansion is held
+in memory and cleared when the page shows a different scene. Ticking or
+unticking a row moves it to its new section. Any row with keyboard focus
+keeps it when its section re-sorts, whether that row was toggled or another
+one moved; when it would land past a collapsed section's first 4 rows, that
+section expands so the row stays on screen. Without a focused row nothing
+expands, so a click never expands a section. Every
+available speaker has a warm name in `label` and glyph in `label2`, checked
+or not. The node is a gold disc for a member, a dormant ring for a
+non-member, and a dimmed disc for an unavailable member. An unreachable
+member says "Unavailable" or "Not connected" on its trailing edge; rows under
+"Not connected" drop that text, since the heading says it. The sole member
+stays pinned so a scene cannot become empty. This Mac leads each
+section it appears in. The header count and selected sidebar count update
+together, and changes save as they happen.
 The empty page has the default scene well, "Scenes", "No scenes yet", and
 one card row titled "Add scene…" with a gold `ProminentButton` of the same
 title. Its caption reads "Pick the speakers that play together. You switch

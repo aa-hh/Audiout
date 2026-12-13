@@ -210,6 +210,25 @@ raop_test_master_sessions_reset(void);
 void
 raop_test_write_one(uint32_t stream_id, struct media_quality *quality, const void *pcm, size_t bufsize, uint32_t samples, uint32_t pts_sec);
 
+/* [AirPlayEngine vendored change 2026-11-17] TEST SEAM for the event channel
+ * (sender/airplay_events.c). NOT part of the shipping API; production Swift
+ * never calls these. One client with no socket and no cipher:
+ *
+ *   _feed  : append plaintext bytes as if decrypted from one read, run the real
+ *            reassembly + parse + dispatch, and return how many complete
+ *            messages were answered (-1 if an answer failed). Bytes of an
+ *            incomplete message stay buffered for the next feed.
+ *   _reset : drop the client and anything it still buffers. */
+int
+airplay_events_test_feed(uint64_t device_id, const uint8_t *data, size_t len);
+void
+airplay_events_test_reset(void);
+
+/* TEST SEAM (shims/outputs.c): overwrite when the host last wrote audible
+ * audio, as CLOCK_MONOTONIC ns (0 = never), which drives player_get_status. */
+void
+outputs_host_audible_ns_set_for_test(uint64_t ns);
+
 /* ------------------ Receiver -> sender remote control --------------------
  *
  * The AirPlay reverse "event" channel (sender/airplay_events.c) is how a

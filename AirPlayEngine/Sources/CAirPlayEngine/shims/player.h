@@ -10,8 +10,9 @@
 //      T-PKG-1 scaffold got this wrong). Per seam-map §2.2 these merge into
 //      the shims/outputs.c registry and (later) emit a Swift event.
 //   2. airplay_events.c remote-control: player_get_status(&status) reads
-//      status.status vs PLAY_PLAYING; then player_playback_pause/start/next/
-//      prev. Audio-only sender (SPEC.md §2): these are no-ops.
+//      status.status vs PLAY_PLAYING (playing = the host wrote audible audio
+//      in the last 1.5 s); then player_playback_pause/start/next/prev, which
+//      fire Mac media keys through the engine bridge.
 //
 // Only the surface the cluster uses is declared (not OwnTone's full player.h).
 // enum play_status keeps OwnTone's integer values (PLAY_PLAYING = 4) so the
@@ -21,6 +22,8 @@
 
 #ifndef CAIRPLAYENGINE_SHIM_PLAYER_H
 #define CAIRPLAYENGINE_SHIM_PLAYER_H
+
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -39,6 +42,11 @@ struct player_status {
 
 int
 player_get_status(struct player_status *status);
+
+/* TEST SEAM, not a shipping API: the status player_get_status would report if
+ * CLOCK_MONOTONIC read `now_ns`. */
+int
+player_status_at_for_test(uint64_t now_ns);
 
 /* Discovery -> registry direction. OwnTone: `int player_device_add(void *)`. */
 int

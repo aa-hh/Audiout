@@ -94,7 +94,14 @@ ptpd_slave_add(uint32_t *slave_id, const char *addr)
   if (!ptpd_hdl)
     return -1;
 
-  return airptp_peer_add(slave_id, addr, ptpd_hdl);
+  // Log libairptp's reason, as OwnTone 6e6d9709 does.
+  if (airptp_peer_add(slave_id, addr, ptpd_hdl) < 0)
+    {
+      DPRINTF(E_WARN, L_AIRPLAY, "%s\n", airptp_errmsg_get());
+      return -1;
+    }
+
+  return 0;
 }
 
 // T2b: NULL guard only (no lazy find — removing a slave that was never

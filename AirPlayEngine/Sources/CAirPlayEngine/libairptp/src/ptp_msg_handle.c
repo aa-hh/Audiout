@@ -715,7 +715,11 @@ tlv_handle_org_subtype_peer_add(struct airptp_daemon *daemon, const char *org, s
   ptr += sizeof(addr_len);
 
   if (len < (ptr - data) + addr_len)
-    goto error;
+    goto error; // Overread
+  // [AirPlayEngine vendored change 2026-11-17] libairptp 80ddbfc: a malformed
+  // peer-add packet could overflow `peer` on the stack.
+  if (addr_len == 0 || addr_len > sizeof(peer.naddr))
+    goto error; // Invalid length
 
   memcpy(&peer.naddr, ptr, addr_len);
   peer.id = be32toh(be32_peer_id);

@@ -31,13 +31,15 @@ pair-verify double-free (`5c1f5969`), and the overridable PTP shared-memory
 name (`b961398e`). The stream-cap raise the 2026-09-17 review listed as
 missing is not missing: it is Entry 2, item 8. Entry 11 (2026-11-17) is the
 HomePod OS 27 change: SETPEERSX, the shared timing peer record and the
-srcvers gate for PTP.
-**Total vendored files touched: 13** (`sender/airplay.c`,
+srcvers gate for PTP. Entries 12-14 (2026-11-17) port upstream OwnTone,
+libairptp and pair_ap fixes found by the upstream drift audit.
+**Total vendored files touched: 18** (`sender/airplay.c`,
 `evrtsp/evrtsp.h`, `evrtsp/rtsp.c`, `sender/airplay_events.c`, `sender/airplay_events.h`, `sender/raop.c`,
-`pair_ap/pair_fruit.c`, `pair_ap/pair_homekit.c`,
+`pair_ap/pair_fruit.c`, `pair_ap/pair_homekit.c`, `pair_ap/pair.c`,
+`pair_ap/pair.h`, `pair_ap/pair-internal.h`, `pair_ap/pair-tlv.c`,
 `libairptp/src/ptp_msg_handle.c`, `libairptp/airptp.h`,
 `libairptp/src/airptp.c`, `libairptp/src/airptp_internal.h`,
-`libairptp/src/daemon.c`); several carry more than one distinct diff — see
+`libairptp/src/daemon.c`, `libairptp/src/utils.c`); several carry more than one distinct diff — see
 the closing paragraph for the per-file list. (Note: the sibling `stream_id`
 additions to `shims/outputs.h` and `shims/engine_bridge.h`, and T3's
 `shims/misc.{h,c}` / `shims/conffile.c` / `shims/engine_bridge.h` additions, are
@@ -1163,6 +1165,37 @@ the "Total vendored diffs to date" count at the top of this file.
 
 ---
 
+## Entry 12 — `sender/airplay_events.c`: reassemble split event messages, handle `dvlc` and `plps`, stop `play`/`paus` toggling, answer every event (2026-11-17)
+
+- Upstream: OwnTone f90d4bae and the `airplay_events.c` part of 8ed84f2b. License GPL-2.0-or-later.
+- Why: a HomePod sends a ~965-byte Siri command in two reads (920 + 45); both halves were dropped. `dvlc` (speaker's own volume after Siri/buttons) fell to UNKNOWN silently. `plps` was ignored. `play` and `paus` both toggled. Unused messages got no answer; Apple senders always answer.
+- What: upstream `rtsp_incomplete` (with a `size_t *msg_len` out parameter) runs in new `pending_process` before any parsing, including Entry 7's text `volume:` parse and plist search; incomplete stays buffered; >64 KiB or Content-Length >64 KiB is logged and drained; each complete message in the buffer is handled and answered in turn (upstream drains all after one). `event_volume_get`, `AIRPLAY_EVENT_TOGGLE`, `AIRPLAY_EVENT_VOLUME` verbatim from 8ed84f2b; `rtsp_parse` gains `double *volume`. `handle_event(client, event, volume)` follows 8ed84f2b for play/pause/toggle but does NOT start after next/prev (start = the Mac's play/pause toggle and would pause the new track); volume goes to `airplayengine_remote_fire(..., AIRPLAYENGINE_REMOTE_VOLUME, v)`. Parse/dispatch moved to `message_handle`, keeping Entry 7's order. Test hooks `airplay_events_test_feed` / `airplay_events_test_reset` (declared in `shims/engine_bridge.h`).
+- Shim side: `shims/player.c` `player_get_status` reports PLAYING when `shims/outputs.c` `outputs_write` saw a sample above ±66 within 1.5 s (relaxed `_Atomic uint64_t`, written on the engine thread, read on the events thread).
+- Tests: `RemoteEventStreamTests.swift` — `eventSplitAcrossReadsIsHandledOnce`, `dvlcFiresTheSpeakersOwnVolume`, `transportCommandFollowsPlayingState`, `unknownEventsAreAnswered`, `playerStatusFollowsAudibleHostWrites`.
+
+---
+
+## Entry 13 — `sender/airplay.c`, `libairptp/src/utils.c`, `libairptp/src/ptp_msg_handle.c`: port four upstream OwnTone / libairptp fixes (2026-11-17)
+
+- `sender/airplay.c` `sequence_continue` (OwnTone 2ab820fb): when `evrtsp_make_request()` fails, set `req = NULL` before `goto error`. A connect that fails immediately (e.g. ENETDOWN) leaves the request queued on `session->ctrl`, which frees it later; the `error:` path freed it too and libevent aborted the app.
+- `sender/airplay.c` `handle_timingpeerinfo` / `response_handler_setup_session` (OwnTone 41e34975): failures go to an `error:` label that logs the SETUP response as XML (`wplist_to_xml`) with both local addresses; the caller's bare warning is removed. Logging only.
+- `libairptp/src/utils.c` `utils_net_sockaddr_get` (libairptp 0c738b3, OwnTone aab9e2d0): return -1 directly when `getaddrinfo()` fails; the old code freed the unset `servinfo` and treated positive getaddrinfo errors as success.
+- `libairptp/src/ptp_msg_handle.c` `tlv_handle_org_subtype_peer_add` (libairptp 80ddbfc, OwnTone 2723be66): reject `addr_len == 0 || addr_len > sizeof(peer.naddr)`; one malformed UDP peer-add packet could overflow `peer` on the stack.
+- Related shim changes: `shims/ptpd.c` `ptpd_slave_add` logs `airptp_errmsg_get()` on failure (OwnTone 6e6d9709); `shims/outputs.c` `outputs_name()` returns the owning backend's `.name`, so AirPlay 1 speakers stop being logged as "AirPlay 2". Test: `ShimUnitTests.outputsNameFollowsTheOwningBackend`.
+
+---
+
+## Entry 14 — `pair_ap/*`: update pair_ap 0.14 → 1.2 (OwnTone HEAD `src/pair_ap`, pair_ap 77b29bd) (2026-11-17)
+
+- Files: `pair_ap/pair.c`, `pair.h`, `pair-internal.h`, `pair-tlv.c`, `pair_fruit.c`, `pair_homekit.c` (MIT; `pair-tlv.h` is unchanged); call sites in `sender/airplay.c` and `sender/airplay_events.c`; `include/CAirPlayEngine.h` now includes `pair_ap/pair.h` (for tests).
+- Why: 0.14's `pair_tlv_parse` looped forever on a zero-length TLV on the single engine thread (one malformed pairing reply froze every speaker), read past truncated input, and `message_process` dereferenced NULL on an empty Error entry. Fixed upstream in pair_ap a037878, 29912b4, 499dd94, 887b964.
+- API: `pair_cipher_new` takes `enum pair_channel` + `salt_suffix`; `airplay.c` passes `PAIR_CHANNEL_CONTROL, …, NULL`, `airplay_events.c` `PAIR_CHANNEL_EVENTS, …, NULL` (as OwnTone a038de21). Derived keys identical to old channels 0/1. `raop.c` has no caller (FRUIT pairing has no cipher).
+- Kept: Entry 8's `free_ng(usr->ng)` in `srp_user_new` error path (`pair_fruit.c`, `pair_homekit.c`), upstream still lacks it, now marked `[AirPlayEngine vendored change 2026-11-17]`; `SPDX-License-Identifier: MIT` line 1 of `pair.h`, `pair-tlv.h`, `pair-internal.h`. Dropped: none.
+- Crypto: built with `CONFIG_GCRYPT`; 1.2's hash rewrite touches only the OpenSSL path.
+- Tests: `PairApParseTests.swift`.
+
+---
+
 ## Not a vendored diff — `libairptp/module.modulemap`
 
 `libairptp/module.modulemap` (added in commit `9c082f06`) sits inside a
@@ -1175,14 +1208,16 @@ file is modified by it, so it needs no entry above.
 
 ---
 
-**Total vendored files touched: 13** — `sender/airplay.c`,
+**Total vendored files touched: 18** — `sender/airplay.c`,
 `evrtsp/evrtsp.h`, `evrtsp/rtsp.c`, `sender/airplay_events.c`, `sender/airplay_events.h`, `sender/raop.c`,
-`pair_ap/pair_fruit.c`, `pair_ap/pair_homekit.c`,
+`pair_ap/pair_fruit.c`, `pair_ap/pair_homekit.c`, `pair_ap/pair.c`,
+`pair_ap/pair.h`, `pair_ap/pair-internal.h`, `pair_ap/pair-tlv.c`,
 `libairptp/src/ptp_msg_handle.c`, `libairptp/airptp.h`,
 `libairptp/src/airptp.c`, `libairptp/src/airptp_internal.h`,
-`libairptp/src/daemon.c`. Several carry more than one distinct diff:
-`airplay.c` (Entries 2, 4, 7, 11), `raop.c` (Entries 3a, 3b, 4, 8, 9),
-`airplay_events.c` (Entries 7, 8), `ptp_msg_handle.c` (Entries 1, 6), and the
+`libairptp/src/daemon.c`, `libairptp/src/utils.c`. Several carry more than one distinct diff:
+`airplay.c` (Entries 2, 4, 7, 11, 13, 14), `raop.c` (Entries 3a, 3b, 4, 8, 9),
+`airplay_events.c` (Entries 7, 8, 12, 14),
+`pair_fruit.c` and `pair_homekit.c` (Entries 8, 14), `ptp_msg_handle.c` (Entries 1, 6, 13), and the
 four libairptp files (Entries 5, 10). (Note: the sibling `stream_id`
 additions to `shims/outputs.h` and `shims/engine_bridge.h`, and T3's
 `shims/misc.{h,c}` / `shims/conffile.c` / `shims/engine_bridge.h` additions,

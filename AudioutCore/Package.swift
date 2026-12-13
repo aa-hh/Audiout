@@ -107,6 +107,10 @@ let package = Package(
         // `cacheDisplay` and writes PNGs (light + dark) to
         // `dev/notes/popover-snapshots/`. Run: `swift run popover-snapshot`.
         .executable(name: "popover-snapshot", targets: ["popover-snapshot"]),
+        // Puts the real volume HUD on screen (not headless) so its glass can be
+        // screenshotted. Run: `AUDIOUT_RUN_PRODUCT=hud-preview bash
+        // scripts/run-app.sh <percent> [muted] [seconds]`.
+        .executable(name: "hud-preview", targets: ["hud-preview"]),
         // Offscreen PNG renderer for the Settings window (single-screen General/
         // Appearance/Audio layout, T-2026-07-17 sizing-bug fix + tile-picker
         // redesign) — see the product comment in settings-snapshot/main.swift.
@@ -367,6 +371,12 @@ let package = Package(
             // scene renders the real surface with the gate over it.
             dependencies: ["AudioutCore", "AudioutPopoverUI", "AudioutSharedUI",
                            "AudioutOnboardingUI", "AudioutSettingsUI"],
+            swiftSettings: [.unsafeFlags(swiftClangImporterFlags)]
+        ),
+        // On-screen volume HUD preview — see the product comment above.
+        .executableTarget(
+            name: "hud-preview",
+            dependencies: ["AudioutSharedUI"],
             swiftSettings: [.unsafeFlags(swiftClangImporterFlags)]
         ),
         // Offscreen PNG renderer for the Settings window — see the product

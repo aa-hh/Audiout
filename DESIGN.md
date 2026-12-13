@@ -1738,6 +1738,17 @@ See the Permission-Hue Fence under Colors. The whole row is the press
 target; locked and auto-passed rows refuse silently rather than looking
 pressable.
 
+### Volume HUD (`VolumeHUDPanel`, Mac-only)
+Shown when Audiout takes a volume key the system HUD can't answer. 290 × 62 pt,
+corner radius 20: system glass on macOS 26+, `.hudWindow` blur on 14–15. Top
+row: "Main Out" left, the level ("50%", monospaced digits) right, both 13 pt
+semibold. Under it a 4 pt capsule track between a `speaker.fill` and a
+`speaker.wave.3.fill` glyph: `gold` fill on a track that stays dark in both
+appearances, over a 17-tick scale (one per step, long ticks at 0, 50 and
+100 %) whose reached ticks go gold too. Muted swaps in `speaker.slash.fill`,
+dims the number and greys the fill at the level unmuting returns to. While
+it is up, a level change slides the fill end over 0.12 s ease-out.
+
 ## Motion
 
 Scene counts use `RollingCountLabel` from `AudioutSharedUI`: the old count
@@ -1782,8 +1793,9 @@ per job, and are not shared:
 Elsewhere: the row's gold attention flash is 0.5 s; the icon well's badge
 fades over 0.12 s; the Equalizer heading flips as described under Speakers
 Sidebar and Pages; the Overview's placeholders and number fade are under
-Layout; the volume HUD fades over 0.25 s on its own
-`NSAnimationContext`, the one window-level transient outside the fold clock.
+Layout; the volume HUD fades over 0.25 s and slides its fill over 0.12 s on
+its own `NSAnimationContext`, the one window-level transient outside the fold
+clock (Reduce Motion skips both).
 
 ## Copy
 

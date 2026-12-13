@@ -11,32 +11,37 @@ import AudioutCore
 /// (only the actual `orderFront` is gated).
 @Suite @MainActor struct VolumeHUDPanelTests {
 
-    @Test func content_muted_saysMutedAndDrainsTheWaves() {
+    /// Turns red if muting swaps the level number for a word or stops dimming it.
+    @Test func content_muted_keepsTheLevelDimmedBehindASlash() {
         let content = VolumeHUDPanel.content(volumePercent: 80, isMuted: true)
         #expect(content.symbolName == "speaker.slash.fill")
-        #expect(content.variableValue == 0)
-        #expect(content.text == "Muted")
+        #expect(content.text == "80%")
+        #expect(content.isDimmed)
     }
 
-    @Test func content_unmuted_carriesThePercentAndTheLevel() {
+    @Test func content_unmuted_carriesThePercent() {
         let content = VolumeHUDPanel.content(volumePercent: 55, isMuted: false)
-        #expect(content.symbolName == "speaker.wave.3.fill")
-        #expect(content.variableValue == 0.55)
+        #expect(content.symbolName == "speaker.fill")
         #expect(content.text == "55%")
+        #expect(!content.isDimmed)
     }
 
     @Test func show_appliesTheLevelToTheViews() {
         let panel = VolumeHUDPanel()
         panel.show(volumePercent: 80, isMuted: false, on: nil)
         #expect(panel.test_text == "80%")
-        #expect(panel.test_symbolName == "speaker.wave.3.fill")
+        #expect(!panel.test_textIsDimmed)
+        #expect(panel.test_symbolName == "speaker.fill")
         #expect(panel.test_isShown)
     }
 
+    /// Turns red if `show` stops dimming the number or swapping the leading
+    /// glyph to the slash when muted.
     @Test func show_appliesTheMutedStateToTheViews() {
         let panel = VolumeHUDPanel()
         panel.show(volumePercent: 80, isMuted: true, on: nil)
-        #expect(panel.test_text == "Muted")
+        #expect(panel.test_text == "80%")
+        #expect(panel.test_textIsDimmed)
         #expect(panel.test_symbolName == "speaker.slash.fill")
     }
 
@@ -59,7 +64,7 @@ import AudioutCore
         #expect(panel.ignoresMouseEvents)
     }
 
-    /// One key press must move exactly one segment. The expected sequence is
+    /// One key press must move exactly one step. The expected sequence is
     /// WALKED from `VolumeStep.next` itself, not hardcoded — the four
     /// transitions `VolumeKeyInterceptionTests` pins (0→6, 6→13, 13→19,
     /// 50→56) are not the whole detent sequence.
@@ -75,15 +80,17 @@ import AudioutCore
         #expect(percent == 100)
     }
 
-    /// A `⇧⌥` fine step must quarter-fill a segment, not move it proportionally.
+    /// A `⇧⌥` fine step must quarter-fill a step, not move it proportionally.
     @Test func filledSegments_landsOnAnExactQuarterAtFineDetents() {
         #expect(VolumeHUDPanel.filledSegments(volumePercent: 2, isMuted: false) == 0.25)
         #expect(VolumeHUDPanel.filledSegments(volumePercent: 48, isMuted: false) == 7.75)
         #expect(VolumeHUDPanel.filledSegments(volumePercent: 52, isMuted: false) == 8.25)
     }
 
-    @Test func filledSegments_mutedIsAlwaysZero() {
-        #expect(VolumeHUDPanel.filledSegments(volumePercent: 80, isMuted: true) == 0)
+    /// Turns red if muting drains the fill instead of keeping the level the
+    /// unmute returns to.
+    @Test func filledSegments_mutedKeepsTheLevel() {
+        #expect(VolumeHUDPanel.filledSegments(volumePercent: 80, isMuted: true) == 12.75)
     }
 
     @Test func filledSegments_clampsOutOfRangePercent() {
@@ -98,6 +105,21 @@ import AudioutCore
         // production against the very expression `show` calls can only fail if
         // `show` stops calling it at all.
         #expect(panel.test_filledSegments == 12.75)
+        panel.show(volumePercent: 80, isMuted: true, on: nil)
+        #expect(panel.test_filledSegments == 12.75)
+    }
+
+    /// Turns red if the tick scale stops counting tick 0 as reached, or
+    /// lights the next tick on a partial step: 50 % reaches ticks 0…8, and a
+    /// `⇧⌥` fine step past it (52 % = 8.25 steps) still reaches only those.
+    @Test func show_reachesTheTicksUpToTheFill() {
+        let panel = VolumeHUDPanel()
+        panel.show(volumePercent: 50, isMuted: false, on: nil)
+        #expect(panel.test_reachedTickCount == 9)
+        panel.show(volumePercent: 52, isMuted: false, on: nil)
+        #expect(panel.test_reachedTickCount == 9)
+        panel.show(volumePercent: 48, isMuted: false, on: nil)
+        #expect(panel.test_reachedTickCount == 8)
     }
 
     @Test func show_recordsTheSpokenAnnouncement() {

@@ -26,69 +26,60 @@ public final class VolumeHUDPanel: NSPanel {
     /// AppKit-free-in-spirit (plain values only) so it can be asserted
     /// directly.
     public struct Content: Equatable {
+        /// The glyph leading the track.
         public let symbolName: String
-        /// The SF Symbol's `variableValue` (0…1) — the filled-wave level.
-        public let variableValue: Double
+        /// The level number, shown whether or not the output is muted.
         public let text: String
+        /// Muted: the number dims and the fill turns grey.
+        public let isDimmed: Bool
         /// The VoiceOver announcement — worded in full sentences, unlike
         /// `text`, since it is spoken rather than read off a HUD.
         public let spokenDescription: String
     }
 
-    /// Muted reads as muted, full stop: the level is beside the point when
-    /// nothing is coming out. Otherwise the percentage, with the waves filled
-    /// to match.
+    /// Muted keeps the level on screen, dimmed: it is what unmuting returns
+    /// to. The slash is what macOS's own volume HUD shows when muted.
     public static func content(volumePercent: Int, isMuted: Bool) -> Content {
-        if isMuted {
-            // The slash is what macOS's own volume HUD shows. The row's
-            // mute button draws a slash too (`RowAccessorySymbol.muteEngaged`).
-            return Content(symbolName: "speaker.slash.fill", variableValue: 0, text: "Muted",
-                           spokenDescription: "Volume muted")
-        }
-        return Content(symbolName: "speaker.wave.3.fill",
-                       variableValue: Double(volumePercent) / 100,
-                       text: "\(volumePercent)%",
-                       spokenDescription: "Volume \(volumePercent)%")
+        Content(symbolName: isMuted ? "speaker.slash.fill" : "speaker.fill",
+                text: "\(volumePercent)%",
+                isDimmed: isMuted,
+                spokenDescription: isMuted ? "Volume muted" : "Volume \(volumePercent)%")
     }
 
-    /// The bar's fill, in segments (`0...VolumeStep.coarseDetents`). Muted
-    /// reads as empty. Otherwise the percent is scaled to the segment count
-    /// and quantised to the nearest QUARTER segment rather than filled
+    /// The track's fill, in steps (`0...VolumeStep.coarseDetents`). Muted
+    /// keeps the level — the fill turns grey instead of draining, so it shows
+    /// what unmuting returns to. The percent is scaled to the step count
+    /// and quantised to the nearest QUARTER step rather than filled
     /// proportionally: `VolumeStep.next` snaps to a detent grid in INTEGER
     /// space (`round(i × 6.25)`), which is not an exact multiple of
     /// `100 / coarseDetents` — a raw proportional fill would visibly miss a
-    /// whole segment on the first press. Quarter-quantising lands every
-    /// coarse detent on a whole segment and every `⇧⌥` fine detent on an
-    /// exact quarter.
+    /// whole step on the first press. Quarter-quantising lands every coarse
+    /// detent on a tick and every `⇧⌥` fine detent on an exact quarter.
     public static func filledSegments(volumePercent: Int, isMuted: Bool) -> Double {
-        guard !isMuted else { return 0 }
         let clamped = Double(min(max(volumePercent, 0), 100))
         let raw = clamped / 100 * VolumeStep.coarseDetents
         let quarterQuantised = (raw * 4).rounded() / 4
         return min(max(quarterQuantised, 0), VolumeStep.coarseDetents)
     }
 
-    private static let panelSize = NSSize(width: 200, height: 44)
+    private static let panelSize = NSSize(width: 290, height: 62)
+    private static let cornerRadius: CGFloat = 20
     /// How long the HUD holds after the last press, and how long it takes to
     /// fade out afterwards — matched to the system HUD's own feel.
     private static let holdDuration: TimeInterval = 1.5
     private static let fadeDuration: TimeInterval = 0.25
+    /// How long the fill end takes to slide to a new level while the HUD is up.
+    private static let fillSlideDuration: TimeInterval = 0.12
     /// Inset from the screen's visible corner.
     private static let screenInset: CGFloat = 16
-    /// Segment-bar geometry: the bar's height, the gap between segments, and
-    /// each segment's corner radius.
-    fileprivate static let barHeight: CGFloat = 6
-    fileprivate static let segmentGap: CGFloat = 2
-    fileprivate static let segmentCornerRadius: CGFloat = 1
 
-    private let imageView = NSImageView()
-    private let segmentBar = VolumeSegmentBarView()
+    private let titleLabel = NSTextField(labelWithString: "Main Out")
+    private let numberLabel = NSTextField(labelWithString: "")
+    private let leadingGlyph = NSImageView()
+    private let trailingGlyph = NSImageView()
+    private let track = VolumeTrackView()
     private var dismissTimer: Timer?
     private var appliedSymbolName: String?
-    /// The text the last `show(...)` applied. The label view is gone (step 12
-    /// replaced it with the segment bar), so `test_text` has nothing left to
-    /// read back from — this stores it directly instead.
-    private var appliedText = ""
     private var shown = false
 
     /// `nil` = read the live `accessibilityDisplayShouldReduceMotion`. Tests
@@ -96,16 +87,22 @@ public final class VolumeHUDPanel: NSPanel {
     /// rule).
     public var test_reduceMotionOverride: Bool?
 
-    /// The text the last `show(...)` applied.
-    public var test_text: String { appliedText }
+    /// The level number currently shown.
+    public var test_text: String { numberLabel.stringValue }
 
-    /// The symbol name last applied, or `nil` when the image view holds no
-    /// image (`NSImage` only reports its own `symbolName` above our
-    /// deployment floor, so the applied name is remembered alongside it).
-    public var test_symbolName: String? { imageView.image == nil ? nil : appliedSymbolName }
+    /// Whether the level number is drawn dimmed (the muted look).
+    public var test_textIsDimmed: Bool { numberLabel.textColor == .tertiaryLabelColor }
 
-    /// The segment count the bar is currently showing.
-    public var test_filledSegments: Double { segmentBar.filledSegments }
+    /// The leading glyph's symbol name, or `nil` when it holds no image
+    /// (`NSImage` only reports its own `symbolName` above our deployment
+    /// floor, so the applied name is remembered alongside it).
+    public var test_symbolName: String? { leadingGlyph.image == nil ? nil : appliedSymbolName }
+
+    /// The step count the track is filling to.
+    public var test_filledSegments: Double { Double(track.targetSegments) }
+
+    /// How many ticks the fill has reached, as the track draws them.
+    public var test_reachedTickCount: Int { VolumeTrackView.reachedTickCount(filled: track.targetSegments) }
 
     /// Whether the HUD is currently up. Model state, not `isVisible`, so it
     /// stays true under `HeadlessRuntime` — where no window is ever ordered on
@@ -145,34 +142,71 @@ public final class VolumeHUDPanel: NSPanel {
         isOpaque = false
         hasShadow = true
 
-        let effectView = NSVisualEffectView(frame: NSRect(origin: .zero, size: Self.panelSize))
-        effectView.material = .hudWindow
-        effectView.state = .active
-        effectView.wantsLayer = true
-        effectView.layer?.cornerRadius = 12
-        effectView.layer?.masksToBounds = true
-        // Opaque stand-in while Reduce Transparency is on. Installed BEFORE
-        // the content subviews — the cover composites above the blur and
-        // below the content (its documented contract).
-        ReduceTransparencyFallbackView.install(in: effectView)
+        let bounds = NSRect(origin: .zero, size: Self.panelSize)
+        let content = NSView(frame: bounds)
+        content.autoresizingMask = [.width, .height]
+        if #available(macOS 26, *) {
+            // System glass follows the light/dark appearance and handles
+            // Reduce Transparency itself, so no fallback cover goes on it.
+            let glass = NSGlassEffectView(frame: bounds)
+            glass.style = .regular
+            glass.cornerRadius = Self.cornerRadius
+            glass.contentView = content
+            contentView = glass
+        } else {
+            let effectView = NSVisualEffectView(frame: bounds)
+            effectView.material = .hudWindow
+            effectView.state = .active
+            effectView.wantsLayer = true
+            effectView.layer?.cornerRadius = Self.cornerRadius
+            effectView.layer?.masksToBounds = true
+            // Opaque stand-in while Reduce Transparency is on. Installed BEFORE
+            // the content — the cover composites above the blur and below the
+            // content (its documented contract).
+            ReduceTransparencyFallbackView.install(in: effectView)
+            effectView.addSubview(content)
+            contentView = effectView
+        }
 
-        imageView.imageScaling = .scaleProportionallyUpOrDown
-        segmentBar.setContentHuggingPriority(.defaultLow, for: .horizontal)
-
-        let stack = NSStackView(views: [imageView, segmentBar])
-        stack.orientation = .horizontal
-        stack.alignment = .centerY
-        stack.spacing = 8
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        effectView.addSubview(stack)
+        titleLabel.font = .systemFont(ofSize: 13, weight: .semibold)
+        titleLabel.textColor = .labelColor
+        numberLabel.font = .monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
+        numberLabel.alignment = .right
+        trailingGlyph.image = Self.glyph("speaker.wave.3.fill")
+        for glyph in [leadingGlyph, trailingGlyph] {
+            glyph.contentTintColor = .secondaryLabelColor
+            glyph.setContentHuggingPriority(.required, for: .horizontal)
+            glyph.setContentCompressionResistancePriority(.required, for: .horizontal)
+        }
+        for view in [titleLabel, numberLabel, leadingGlyph, trailingGlyph, track] as [NSView] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            content.addSubview(view)
+        }
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: effectView.leadingAnchor, constant: 16),
-            stack.trailingAnchor.constraint(equalTo: effectView.trailingAnchor, constant: -16),
-            stack.centerYAnchor.constraint(equalTo: effectView.centerYAnchor),
-            segmentBar.heightAnchor.constraint(equalToConstant: Self.barHeight),
-        ])
+            titleLabel.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
+            titleLabel.topAnchor.constraint(equalTo: content.topAnchor, constant: 12),
+            numberLabel.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
+            numberLabel.firstBaselineAnchor.constraint(equalTo: titleLabel.firstBaselineAnchor),
+            numberLabel.leadingAnchor.constraint(greaterThanOrEqualTo: titleLabel.trailingAnchor, constant: 8),
 
-        contentView = effectView
+            leadingGlyph.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
+            leadingGlyph.centerYAnchor.constraint(equalTo: track.topAnchor,
+                                                  constant: VolumeTrackView.trackHeight / 2),
+            trailingGlyph.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
+            trailingGlyph.centerYAnchor.constraint(equalTo: leadingGlyph.centerYAnchor),
+
+            track.leadingAnchor.constraint(equalTo: leadingGlyph.trailingAnchor, constant: 8),
+            track.trailingAnchor.constraint(equalTo: trailingGlyph.leadingAnchor, constant: -8),
+            track.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 10),
+            track.heightAnchor.constraint(equalToConstant: VolumeTrackView.totalHeight),
+        ])
+    }
+
+    private static func glyph(_ name: String) -> NSImage? {
+        let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 12, weight: .regular))
+        image?.isTemplate = true
+        return image
     }
 
     /// Show (or update) the HUD for the given Main Out level, positioned at
@@ -184,14 +218,24 @@ public final class VolumeHUDPanel: NSPanel {
     /// the hold.
     public func show(volumePercent: Int, isMuted: Bool, on screen: NSScreen?) {
         let content = Self.content(volumePercent: volumePercent, isMuted: isMuted)
-        let image = NSImage(systemSymbolName: content.symbolName,
-                            variableValue: content.variableValue,
-                            accessibilityDescription: content.text)
-        image?.isTemplate = true
-        imageView.image = image
+        leadingGlyph.image = Self.glyph(content.symbolName)
         appliedSymbolName = content.symbolName
-        appliedText = content.text
-        segmentBar.filledSegments = Self.filledSegments(volumePercent: volumePercent, isMuted: isMuted)
+        numberLabel.stringValue = content.text
+        numberLabel.textColor = content.isDimmed ? .tertiaryLabelColor : .labelColor
+        track.isMuted = isMuted
+        let target = CGFloat(Self.filledSegments(volumePercent: volumePercent, isMuted: isMuted))
+        track.targetSegments = target
+        // Slide only when the HUD is already up: first appearance is instant,
+        // like the system HUD, and Reduce Motion always jumps.
+        if shown && !reduceMotion {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = Self.fillSlideDuration
+                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                self.track.animator().displayedSegments = target
+            }
+        } else {
+            track.displayedSegments = target
+        }
 
         if let visibleFrame = (screen ?? NSScreen.main)?.visibleFrame {
             setFrameOrigin(NSPoint(
@@ -264,66 +308,85 @@ public final class VolumeHUDPanel: NSPanel {
     }
 }
 
-/// The sixteen-segment level bar that replaces the HUD's old percentage
-/// label. Custom-drawn: the stock discrete-segment control,
-/// `NSLevelIndicator` with `.discreteCapacity` — this repo's prescribed
-/// control for level meters (`OutputBackend.swift`, `docs/SPEC.md` §9) —
-/// floors a fractional `doubleValue` to the nearest whole segment instead of
-/// rendering it (verified by rendering one offscreen: an 8.25-of-16 value
-/// painted 8 solid segments and an empty 9th, no partial fill anywhere), and
-/// a visible quarter-fill on a `⇧⌥` fine step is this bar's whole point.
-private final class VolumeSegmentBarView: NSView {
+/// The level track: a 4 pt capsule filled from the left, with a 17-tick scale
+/// under it (one tick per step, long ticks at 0, 50 and 100 %). Custom-drawn:
+/// `NSSlider` cannot be made non-interactive without disabling it (which
+/// greys it), and has no tick colouring by fill.
+private final class VolumeTrackView: NSView {
 
-    /// One press should move exactly one segment, one `⇧⌥` fine step exactly
-    /// a quarter of one — so setting this always comes from
+    static let trackHeight: CGFloat = 4
+    private static let tickGap: CGFloat = 4
+    private static let shortTick: CGFloat = 3
+    private static let longTick: CGFloat = 6
+    static let totalHeight = trackHeight + tickGap + longTick
+
+    /// The level the fill is heading to. Always set from
     /// `VolumeHUDPanel.filledSegments(volumePercent:isMuted:)`, never a raw
-    /// percentage.
-    var filledSegments: Double = 0 {
+    /// percentage, so one press moves exactly one tick.
+    var targetSegments: CGFloat = 0
+    /// The level drawn right now — equals `targetSegments` except while the
+    /// fill slides, when the panel drives it through `animator()`.
+    @objc dynamic var displayedSegments: CGFloat = 0 {
+        didSet { needsDisplay = true }
+    }
+    var isMuted = false {
         didSet { needsDisplay = true }
     }
 
-    /// Non-interactive: a HUD readout takes no click, and the real control is
-    /// wherever the volume actually got moved (a key, the Touch Bar, a row
-    /// slider).
+    override class func defaultAnimation(forKey key: NSAnimatablePropertyKey) -> Any? {
+        key == "displayedSegments" ? CABasicAnimation() : super.defaultAnimation(forKey: key)
+    }
+
+    /// Ticks at step index ≤ the fill are reached: 8 steps reaches ticks 0…8.
+    static func reachedTickCount(filled: CGFloat) -> Int {
+        Int(filled.rounded(.down)) + 1
+    }
+
+    /// Non-interactive: a HUD readout takes no click.
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-    /// Colours are resolved fresh on every pass here, never cached at
-    /// construction — unlike this file's label-era pattern (`label.textColor
-    /// = .labelColor`, safe only for a system dynamic color), caching a
-    /// `Tokens` value would freeze it. That makes `needsDisplay = true` on
-    /// every `filledSegments` push the ONLY invalidation this view needs: no
-    /// `accessibilityDisplayOptionsDidChangeNotification` or
-    /// `Tokens.accentStyleDidChangeNotification` observer is added, because
-    /// `VolumeHUDPanel` is a reused singleton for the app's whole life
-    /// (`AppDelegate`) whose `show(...)` pushes a fresh value on every
-    /// appearance, and the HUD's entire visible life is under 1.75 s from
-    /// that push — a stale render between pushes is unreachable.
+    /// Dark in both appearances, so the gold fill reads on light glass too.
+    private static let emptyColor = NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? NSColor.white.withAlphaComponent(0.18)
+            : NSColor.black.withAlphaComponent(0.55)
+    }
+
+    /// Colours are resolved on every pass, never cached at construction:
+    /// caching a `Tokens` value would freeze it across an appearance or
+    /// accent change. No change observer is added because `VolumeHUDPanel`
+    /// pushes a fresh value on every `show(...)` and the HUD's whole visible
+    /// life is under 1.75 s from that push.
     override func draw(_ dirtyRect: NSRect) {
-        let count = Int(VolumeStep.coarseDetents)
-        guard count > 0 else { return }
-        let totalGap = VolumeHUDPanel.segmentGap * CGFloat(count - 1)
-        let segmentWidth = (bounds.width - totalGap) / CGFloat(count)
-        guard segmentWidth > 0 else { return }
+        let steps = CGFloat(VolumeStep.coarseDetents)
+        guard bounds.width > 0, steps > 0 else { return }
+        let width = bounds.width
+        let trackRect = NSRect(x: 0, y: bounds.height - Self.trackHeight,
+                               width: width, height: Self.trackHeight)
+        let radius = Self.trackHeight / 2
+        let trackPath = NSBezierPath(roundedRect: trackRect, xRadius: radius, yRadius: radius)
+        Self.emptyColor.setFill()
+        trackPath.fill()
 
-        let filledColor = Tokens.Color.label
-        let emptyColor = Tokens.Color.label3
-
-        for i in 0..<count {
-            let x = CGFloat(i) * (segmentWidth + VolumeHUDPanel.segmentGap)
-            let segmentRect = NSRect(x: x, y: 0, width: segmentWidth, height: bounds.height)
-            let segmentPath = NSBezierPath(roundedRect: segmentRect,
-                                           xRadius: VolumeHUDPanel.segmentCornerRadius,
-                                           yRadius: VolumeHUDPanel.segmentCornerRadius)
-            emptyColor.setFill()
-            segmentPath.fill()
-
-            let fillFraction = min(max(filledSegments - Double(i), 0), 1)
-            guard fillFraction > 0 else { continue }
+        let fillColor: NSColor = isMuted ? .systemGray : Tokens.Color.gold
+        let fillWidth = width * min(max(displayedSegments / steps, 0), 1)
+        if fillWidth > 0 {
             NSGraphicsContext.current?.saveGraphicsState()
-            segmentPath.addClip()
-            filledColor.setFill()
-            NSRect(x: x, y: 0, width: segmentWidth * fillFraction, height: bounds.height).fill()
+            trackPath.addClip()
+            fillColor.setFill()
+            NSRect(x: 0, y: trackRect.minY, width: fillWidth, height: trackRect.height).fill()
             NSGraphicsContext.current?.restoreGraphicsState()
+        }
+
+        let reached = Self.reachedTickCount(filled: displayedSegments)
+        let tickTop = trackRect.minY - Self.tickGap
+        for i in 0...Int(steps) {
+            let isLong = i == 0 || i == Int(steps) / 2 || i == Int(steps)
+            let height = isLong ? Self.longTick : Self.shortTick
+            let centre = width * CGFloat(i) / steps
+            let x = min(max(centre - 0.5, 0), width - 1)
+            (i < reached ? fillColor : NSColor.secondaryLabelColor).setFill()
+            NSRect(x: x, y: tickTop - height, width: 1, height: height).fill()
         }
     }
 }

@@ -109,7 +109,7 @@ let package = Package(
         .executable(name: "popover-snapshot", targets: ["popover-snapshot"]),
         // Puts the real volume HUD on screen (not headless) so its glass can be
         // screenshotted. Run: `AUDIOUT_RUN_PRODUCT=hud-preview bash
-        // scripts/run-app.sh <percent> [muted] [seconds]`.
+        // scripts/run-app.sh <percent> [muted] [light|dark] [seconds]`.
         .executable(name: "hud-preview", targets: ["hud-preview"]),
         // Offscreen PNG renderer for the Settings window (single-screen General/
         // Appearance/Audio layout, T-2026-07-17 sizing-bug fix + tile-picker

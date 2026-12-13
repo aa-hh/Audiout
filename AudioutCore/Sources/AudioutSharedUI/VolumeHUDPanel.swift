@@ -98,11 +98,12 @@ public final class VolumeHUDPanel: NSPanel {
     /// floor, so the applied name is remembered alongside it).
     public var test_symbolName: String? { leadingGlyph.image == nil ? nil : appliedSymbolName }
 
-    /// The step count the track is filling to.
-    public var test_filledSegments: Double { Double(track.targetSegments) }
+    /// The step count the track is drawing. Reads the drawn value, not a
+    /// separate target, so a `show` that stops updating the drawing fails.
+    public var test_filledSegments: Double { Double(track.displayedSegments) }
 
     /// How many ticks the fill has reached, as the track draws them.
-    public var test_reachedTickCount: Int { VolumeTrackView.reachedTickCount(filled: track.targetSegments) }
+    public var test_reachedTickCount: Int { VolumeTrackView.reachedTickCount(filled: track.displayedSegments) }
 
     /// Whether the HUD is currently up. Model state, not `isVisible`, so it
     /// stays true under `HeadlessRuntime` — where no window is ever ordered on
@@ -214,8 +215,9 @@ public final class VolumeHUDPanel: NSPanel {
     /// corner the user is already glancing at for the menu-bar glyph.
     ///
     /// Appears instantly with no animation, exactly as the system HUD does; a
-    /// call while it is already up updates the content in place and re-arms
-    /// the hold.
+    /// call while it is already up updates the content in place, slides the
+    /// fill to the new level over 0.12 s (a jump under Reduce Motion), and
+    /// re-arms the hold.
     public func show(volumePercent: Int, isMuted: Bool, on screen: NSScreen?) {
         let content = Self.content(volumePercent: volumePercent, isMuted: isMuted)
         leadingGlyph.image = Self.glyph(content.symbolName)
@@ -224,7 +226,6 @@ public final class VolumeHUDPanel: NSPanel {
         numberLabel.textColor = content.isDimmed ? .tertiaryLabelColor : .labelColor
         track.isMuted = isMuted
         let target = CGFloat(Self.filledSegments(volumePercent: volumePercent, isMuted: isMuted))
-        track.targetSegments = target
         // Slide only when the HUD is already up: first appearance is instant,
         // like the system HUD, and Reduce Motion always jumps.
         if shown && !reduceMotion {
@@ -320,12 +321,10 @@ private final class VolumeTrackView: NSView {
     private static let longTick: CGFloat = 6
     static let totalHeight = trackHeight + tickGap + longTick
 
-    /// The level the fill is heading to. Always set from
+    /// The level drawn right now, in steps. Always set from
     /// `VolumeHUDPanel.filledSegments(volumePercent:isMuted:)`, never a raw
-    /// percentage, so one press moves exactly one tick.
-    var targetSegments: CGFloat = 0
-    /// The level drawn right now — equals `targetSegments` except while the
-    /// fill slides, when the panel drives it through `animator()`.
+    /// percentage, so one press moves exactly one tick; while the fill
+    /// slides the panel drives it through `animator()`.
     @objc dynamic var displayedSegments: CGFloat = 0 {
         didSet { needsDisplay = true }
     }
@@ -346,13 +345,6 @@ private final class VolumeTrackView: NSView {
     /// Non-interactive: a HUD readout takes no click.
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-    /// Dark in both appearances, so the gold fill reads on light glass too.
-    private static let emptyColor = NSColor(name: nil) { appearance in
-        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            ? NSColor.white.withAlphaComponent(0.18)
-            : NSColor.black.withAlphaComponent(0.55)
-    }
-
     /// Colours are resolved on every pass, never cached at construction:
     /// caching a `Tokens` value would freeze it across an appearance or
     /// accent change. No change observer is added because `VolumeHUDPanel`
@@ -366,7 +358,7 @@ private final class VolumeTrackView: NSView {
                                width: width, height: Self.trackHeight)
         let radius = Self.trackHeight / 2
         let trackPath = NSBezierPath(roundedRect: trackRect, xRadius: radius, yRadius: radius)
-        Self.emptyColor.setFill()
+        Tokens.Color.hudTrackEmpty.setFill()
         trackPath.fill()
 
         let fillColor: NSColor = isMuted ? .systemGray : Tokens.Color.gold

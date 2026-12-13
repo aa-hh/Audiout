@@ -19,6 +19,8 @@ import AudioutCore
         #expect(content.isDimmed)
     }
 
+    /// Turns red if the unmuted number loses its percent, dims, or the
+    /// leading glyph stops being the plain speaker.
     @Test func content_unmuted_carriesThePercent() {
         let content = VolumeHUDPanel.content(volumePercent: 55, isMuted: false)
         #expect(content.symbolName == "speaker.fill")
@@ -100,6 +102,9 @@ import AudioutCore
 
     @Test func show_pushesTheRightSegmentCountToTheBar() {
         let panel = VolumeHUDPanel()
+        // A second `show` on an up panel slides the fill; Reduce Motion makes
+        // it land at once so the drawn value can be read straight back.
+        panel.test_reduceMotionOverride = true
         panel.show(volumePercent: 80, isMuted: false, on: nil)
         // 12.75 written out, not re-derived from `filledSegments`: comparing
         // production against the very expression `show` calls can only fail if
@@ -115,6 +120,7 @@ import AudioutCore
     /// reaches only those, and an empty track reaches none.
     @Test func show_reachesTheTicksUpToTheFill() {
         let panel = VolumeHUDPanel()
+        panel.test_reduceMotionOverride = true
         panel.show(volumePercent: 50, isMuted: false, on: nil)
         #expect(panel.test_reachedTickCount == 9)
         panel.show(volumePercent: 52, isMuted: false, on: nil)

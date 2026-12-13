@@ -1743,7 +1743,7 @@ Shown when Audiout takes a volume key the system HUD can't answer. 290 × 62 pt,
 corner radius 20: system glass on macOS 26+, `.hudWindow` blur on 14–15. Top
 row: "Main Out" left, the level ("50%", monospaced digits) right, both 13 pt
 semibold. Under it a 4 pt capsule track between a `speaker.fill` and a
-`speaker.wave.3.fill` glyph: `gold` fill on a track that stays dark in both
+`speaker.wave.3.fill` glyph: `gold` fill on a track (`hudTrackEmpty`) that stays dark in both
 appearances, over a 17-tick scale (one per step, long ticks at 0, 50 and
 100 %) whose reached ticks go gold too. Muted swaps in `speaker.slash.fill`,
 dims the number and greys the fill at the level unmuting returns to. While

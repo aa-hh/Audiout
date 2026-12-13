@@ -76,5 +76,9 @@ void audiout_now_playing_run(void *interpreter, void *cv) {
     });
     dispatch_resume(input);
 
-    dispatch_main();
+    // Must be a CFRunLoop, not dispatch_main(): once registered, MediaRemote
+    // answers from a cache that only its run-loop-delivered updates refresh.
+    // Under dispatch_main() every later answer repeated the first one
+    // (macOS 27.0, 2026-12-13).
+    CFRunLoopRun();
 }

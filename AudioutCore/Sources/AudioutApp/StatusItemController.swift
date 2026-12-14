@@ -42,8 +42,9 @@ import AudioutSharedUI
 /// While the panel is open and unpinned after a menu-bar click, macOS darkens
 /// the item's cell itself; nothing here draws a background. On macOS 27 that
 /// comes from the status item's expanded-interface session, which this class
-/// starts and ends as `NSStatusItemExpandedInterfaceDelegate`, and primary
-/// clicks arrive through that delegate instead of the button action. Earlier
+/// starts and ends as `NSStatusItemExpandedInterfaceDelegate`. A primary click
+/// that begins a session arrives through that delegate; one made while a
+/// session is active begins none and reaches only the button action. Earlier
 /// systems use `button.highlight(_:)` (`setPanelOpen`). The macOS 27 code is
 /// compiled only by Swift 6.4 or later: Xcode 26's SDK lacks the type.
 ///
@@ -88,6 +89,25 @@ final class StatusItemController: NSObject {
     /// Set when `statusItem(_:didBegin:)` raised the menu for a secondary
     /// click, so the button action for that same click skips it once (macOS 27).
     private var secondaryMenuShownBySession = false
+
+    // macOS 27 session bookkeeping, all in `CACurrentMediaTime()` seconds.
+    // Whether the unpinned panel is open, which is the one case the session
+    // should outlive the click that began it.
+    private var panelOpen = false
+    /// When `statusItem(_:didBegin:)` last handled a primary click.
+    private var sessionClickAt: CFTimeInterval = 0
+    /// When the button action last saw a primary mouse click.
+    private var lastPrimaryClickAt: CFTimeInterval = 0
+    /// When the button action last handled a primary click itself.
+    private var actionClickAt: CFTimeInterval = 0
+    /// True while this app cancels the session, so `didEnd` can tell its own
+    /// cancel from one macOS ended (keyboard navigation of the menu bar).
+    private var isEndingSession = false
+    private var isInsideDidBegin = false
+    /// How soon after the button action handled a click a session beginning
+    /// still belongs to that click. Unmeasured: whether macOS 27 sends the
+    /// session or the release first is not known, so both orders are handled.
+    private static let sameClickInterval: CFTimeInterval = 0.5
 
     /// Supplies the menu to show on a SECONDARY click (right-click or
     /// control-click) of the status button — the discoverable home for Quit,
@@ -165,15 +185,15 @@ final class StatusItemController: NSObject {
         let isSecondary = Self.isSecondaryClick(event)
         #if compiler(>=6.4)
         if #available(macOS 27.0, *) {
-            // The expanded-interface delegate owns primary mouse clicks here. A
-            // press with no mouse behind it (VoiceOver, keyboard navigation of
-            // the menu bar) starts no session, so it opens the panel directly.
+            // A press with no mouse behind it (VoiceOver, keyboard navigation
+            // of the menu bar) starts no session, so it opens the panel directly.
             if isSecondary, secondaryMenuShownBySession {
                 secondaryMenuShownBySession = false
             } else if isSecondary, let event {
                 _ = showSecondaryClickMenu(for: event, button: sender)
             }
             if !isSecondary, !Self.isMouseClick(event) { _ = onButtonClicked?(sender) }
+            if !isSecondary, Self.isMouseClick(event) { primaryMouseClick(sender) }
             return
         }
         #endif
@@ -272,7 +292,8 @@ final class StatusItemController: NSObject {
     func setPanelOpen(_ open: Bool) {
         #if compiler(>=6.4)
         if #available(macOS 27.0, *) {
-            if !open { statusItem.expandedInterfaceSession?.cancel() }
+            panelOpen = open
+            syncSession()
             return
         }
         #endif
@@ -355,8 +376,9 @@ final class StatusItemController: NSObject {
 #if compiler(>=6.4)
 @available(macOS 27.0, *)
 extension StatusItemController: NSStatusItemExpandedInterfaceDelegate {
-    /// A click on the item. A secondary click ends the session and raises the
-    /// menu; a primary click ends it unless it started opening the unpinned panel.
+    /// A click on the item that macOS began a session for. A secondary click
+    /// ends the session and raises the menu; a primary click toggles the panel,
+    /// and the session stays only if that left the unpinned panel open.
     func statusItem(_ statusItem: NSStatusItem,
                     didBegin session: NSStatusItemExpandedInterfaceSession) {
         let event = NSApp.currentEvent
@@ -368,14 +390,63 @@ extension StatusItemController: NSStatusItemExpandedInterfaceDelegate {
             }
             return
         }
-        guard let button = statusItem.button, onButtonClicked?(button) == true else {
-            session.cancel()
-            return
+        let now = CACurrentMediaTime()
+        // The button action already toggled the panel for this click, its
+        // release having arrived first: keep or end the session to match.
+        let handledByAction = now - actionClickAt < Self.sameClickInterval
+        Telemetry.log(.surface, "status_session_began", [
+            "handled_by_action": handledByAction ? "true" : "false"])
+        if !handledByAction, let button = statusItem.button {
+            sessionClickAt = now
+            isInsideDidBegin = true
+            panelOpen = onButtonClicked?(button) == true
+            isInsideDidBegin = false
         }
+        DispatchQueue.main.async { [weak self] in self?.syncSession() }
     }
 
     func statusItemDidEndExpandedInterfaceSession(_ statusItem: NSStatusItem, animated: Bool) {
-        onPanelSessionEnded?()
+        Telemetry.log(.surface, "status_session_ended", [
+            "by": isEndingSession ? "app" : "system"])
+        if !isEndingSession { onPanelSessionEnded?() }
+    }
+
+    /// A primary mouse click as the button action sees it on macOS 27.
+    ///
+    /// A click that began a session was handled by `statusItem(_:didBegin:)`,
+    /// which ran after the previous click's release. Any other click reached
+    /// no session callback: macOS starts no session while one is active, so a
+    /// click on the item with the panel open, or with a session left behind a
+    /// closed panel, lands only here. Without this the open panel cannot be
+    /// closed from the menu bar, and a leftover session swallows every click.
+    private func primaryMouseClick(_ button: NSStatusBarButton) {
+        let now = CACurrentMediaTime()
+        defer { lastPrimaryClickAt = now }
+        let handledBySession = sessionClickAt > lastPrimaryClickAt
+        Telemetry.log(.surface, "status_click", [
+            "session": statusItem.expandedInterfaceSession == nil ? "none" : "active",
+            "handled_by_session": handledBySession ? "true" : "false"])
+        guard !handledBySession else { return }
+        actionClickAt = now
+        panelOpen = onButtonClicked?(button) == true
+        syncSession()
+    }
+
+    /// Ends the session unless the unpinned panel is open: the one place the
+    /// macOS 27 session is cancelled, so every close and every pin ends it.
+    /// Never inside `statusItem(_:didBegin:)`: that cancel ends this app's
+    /// session but, unproven either way, may not reach the menu bar's own
+    /// record of it, which is what keeps the cell dark (owner report
+    /// 2026-12-14). It waits one run-loop turn instead.
+    private func syncSession() {
+        guard !panelOpen, let session = statusItem.expandedInterfaceSession else { return }
+        guard !isInsideDidBegin else {
+            DispatchQueue.main.async { [weak self] in self?.syncSession() }
+            return
+        }
+        isEndingSession = true
+        session.cancel()
+        isEndingSession = false
     }
 }
 #endif

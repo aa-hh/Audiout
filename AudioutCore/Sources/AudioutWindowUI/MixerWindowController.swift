@@ -70,6 +70,7 @@ public final class MixerWindowController {
     /// applied at the end of the first `refreshAll()` in which the id exists.
     /// Only `.device` ever pends: `.group` and `.mainOut` resolve immediately
     /// or not at all.
+    /// Any selection made in the sidebar drops it: the user's pick wins.
     private var pendingSelection: SidebarSelection?
 
     /// The page host beside the scenes sidebar, swapping the scene page and empty
@@ -402,6 +403,7 @@ public final class MixerWindowController {
     }
 
     private func handleSidebarSelection(_ selection: SidebarSelection?) {
+        pendingSelection = nil
         switch selection {
         case .speakersOverview:
             showSpeakersPage()

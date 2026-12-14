@@ -1715,6 +1715,26 @@ import AppKit
         #expect(window.test_pendingSelection == nil, "the deep link is spent, not repeated")
     }
 
+    // Turns red when handleSidebarSelection stops clearing pendingSelection, so a held deep link overrides the user's later sidebar pick.
+    @Test func aSidebarPickSupersedesAHeldDeepLink() async throws {
+        let (window, _, backend) = try await makeWindow()
+
+        window.select(.device(id: "ghost"))
+        #expect(window.test_pendingSelection == .device(id: "ghost"))
+
+        window.test_sidebar.test_select(.device(id: "office"))
+        #expect(window.test_pendingSelection == nil)
+        #expect(window.test_detail.test_shownDeviceID == "office")
+
+        let ghost = Device(id: "ghost", name: "Ghost", kind: .generic, isAvailable: true)
+        window.update(devices: backend.devices + [ghost])
+
+        #expect(window.test_isShowingDetail)
+        #expect(window.test_detail.test_shownDeviceID == "office")
+        #expect(window.test_sidebar.currentSelection == .device(id: "office"))
+        #expect(window.test_pendingSelection == nil)
+    }
+
     @Test func selectMainAudioShowsTheWholeMixPage() async throws {
         let (window, _, _) = try await makeWindow()
         window.mainOutEQProvider = { DeviceEQ(bassDB: 2) }

@@ -144,6 +144,40 @@ import AppKit
         #expect(reads.isEmpty, "a speaker the backend knows reads its tone from the snapshot")
     }
 
+    // Keeping the stored-tone cache across a live period, by removing the cache clear in `shownEQ`, turns it red.
+    @Test func aSpeakerLostAgainReadsItsStoredToneAfresh() throws {
+        let (detail, library) = try makeLibraryPane()
+        var stored: DeviceEQ? = nil
+        var reads: [String] = []
+        detail.storedDeviceEQ = { id in
+            reads.append(id)
+            return stored
+        }
+        let group = Group(id: "g", name: "Scene", memberIDs: ["study"], memberVolumes: [:])
+        let move = makeDevice(id: "move", name: "Move 2", kind: .sonos)
+        let bedroom = makeDevice(id: "bedroom", name: "Bedroom", kind: .bluetooth, isAvailable: false)
+        let study = makeDevice(id: "study", name: "Study")
+        let mac = makeDevice(id: "mac", name: "MacBook", kind: .localMac)
+        detail.show(record: try #require(library.record(for: "study")))
+        #expect(detail.test_eqHeadingSpokenValue == "Flat")
+        #expect(detail.test_keptNoteText == nil)
+        #expect(reads == ["study"])
+
+        library.update(liveDevices: [move, bedroom, study, mac], groups: [group])
+        detail.refresh(record: try #require(library.record(for: "study")))
+        #expect(reads == ["study"])
+
+        stored = DeviceEQ(bassDB: 6)
+        library.update(liveDevices: [move, bedroom, mac], groups: [group])
+        detail.refresh(record: try #require(library.record(for: "study")))
+        #expect(detail.test_eqHeadingSpokenValue == "Bass 6 dB")
+        #expect(detail.test_keptNoteText == "Changes will be applied when the speaker next connects.")
+        #expect(reads == ["study", "study"])
+
+        detail.refresh(record: try #require(library.record(for: "study")))
+        #expect(reads == ["study", "study"])
+    }
+
     // Pinning the caption to one value, or offering the row on This Mac, turns it red.
     @Test func showInMixerCaptionFollowsTheValueAndLeavesThisMac() throws {
         let (detail, library) = try makeLibraryPane()

@@ -1330,6 +1330,31 @@ import AirPlayEngine
         #expect(probes["key"] == nil)
     }
 
+    /// Only the probe that still owns its key emits its resolve; a probe whose
+    /// speaker was removed or that a newer resolve replaced emits nothing.
+    /// Turns red if `finishReadyProbe` runs its emit without first checking the
+    /// probe still owns its key, which lets a removed speaker reappear or older
+    /// TXT replace newer.
+    @Test func onlyTheCurrentProbeEmitsItsResolve() {
+        let older = NWConnection(host: "192.0.2.1", port: 7000, using: .tcp)
+        let newer = NWConnection(host: "192.0.2.1", port: 7000, using: .tcp)
+        var emitted = 0
+
+        var probes = ["key": newer]
+        NetworkFrameworkBrowser.finishReadyProbe(&probes, resultKey: "key", ownedBy: older) { emitted += 1 }
+        #expect(emitted == 0)
+        #expect(probes["key"] === newer)
+
+        probes = [:]
+        NetworkFrameworkBrowser.finishReadyProbe(&probes, resultKey: "key", ownedBy: older) { emitted += 1 }
+        #expect(emitted == 0)
+
+        probes = ["key": newer]
+        NetworkFrameworkBrowser.finishReadyProbe(&probes, resultKey: "key", ownedBy: newer) { emitted += 1 }
+        #expect(emitted == 1)
+        #expect(probes["key"] == nil)
+    }
+
     // MARK: B9 — `.failed` recreate backoff (NetworkFrameworkBrowser)
 
     /// `.failed` is a TERMINAL NWBrowser state — Network.framework does not

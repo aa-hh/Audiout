@@ -70,12 +70,15 @@ dups=$(printf '%s\n' $suite_shard_1 $suite_shard_2 $suite_shard_3 | sort | uniq 
 # Catches: a matrix that drifts from suite_shards_max, so a shard never runs
 # on GitHub, or a workflow that stops passing --shard to the runner.
 WF="$REPO/.github/workflows/tests.yml"
-grep -qF 'shard: [1, 2, 3, 4]' "$WF" && grep -qF -- '--shard ${{ matrix.shard }}' "$WF" \
-    && ok "c: tests.yml runs shards [1, 2, 3, 4] through --shard" \
-    || fail "c: tests.yml lacks 'shard: [1, 2, 3, 4]' or '--shard \${{ matrix.shard }}'"
-wf_max=$(sed -n 's/.*shard: \[\(.*\)\].*/\1/p' "$WF" | tr -d ' ' | tr ',' '\n' | sort -n | tail -1)
-[ "$wf_max" = "$suite_shards_max" ] && ok "c: the matrix's last shard is suite_shards_max ($wf_max)" \
-    || fail "c: matrix ends at '$wf_max', suite_shards_max is $suite_shards_max"
+# The matrix pairs shards per machine (`shards: "1 3"`); every shard from 1 to
+# suite_shards_max must appear exactly once across them.
+grep -qF -- '--shard "$shard"' "$WF" && grep -qF 'for shard in ${{ matrix.shards }}' "$WF" \
+    && ok "c: tests.yml runs each machine's shards through --shard" \
+    || fail "c: tests.yml lacks 'for shard in \${{ matrix.shards }}' or '--shard \"\$shard\"'"
+wf_shards=$(sed -n 's/.*shards: "\([0-9 ]*\)".*/\1/p' "$WF" | tr ' ' '\n' | grep . | sort -n | tr '\n' ' ')
+want=$(seq 1 "$suite_shards_max" | tr '\n' ' ')
+[ "$wf_shards" = "$want" ] && ok "c: the machines run shards ${want}each once" \
+    || fail "c: the machines run shards '$wf_shards', want '$want'"
 
 # --- d. end to end: the real runner, swift / ssh / rsync stubbed -------------
 CLONE="$TMP_DIR/clone"

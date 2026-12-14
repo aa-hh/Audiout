@@ -268,6 +268,49 @@ import CoreAudio
         #expect(resolved.isEmpty)
     }
 
+    // Music started from a Terminal shell has Terminal as its responsible
+    // process, but it is an app of its own: excluding or routing Terminal must
+    // not take Music's audio with it. Turns red if layer 2 stops skipping a
+    // process that runs as a top-level app's main executable under its own id.
+    @Test func shellLaunchedAppNotAttributedToTerminal() {
+        let terminal: pid_t = 500
+        let music: pid_t = 501
+        let processes = [
+            RawAudioProcess(objectID: 5, pid: music, bundleID: "com.apple.Music")
+        ]
+        let resolved = resolve(
+            bundleID: "com.apple.Terminal",
+            processes: processes,
+            parents: [music: 600],
+            bundleIDForPID: [terminal: "com.apple.Terminal"],
+            responsible: [music: terminal],
+            executablePaths: [music: "/System/Applications/Music.app/Contents/MacOS/Music"],
+            bundlePaths: ["com.apple.Terminal": "/System/Applications/Utilities/Terminal.app"])
+        #expect(resolved.isEmpty)
+    }
+
+    // Safari's audio comes from WebKit's GPU process: its own bundle id, an
+    // `.xpc` executable outside Safari.app, matched live only through
+    // responsibility (2026-12-14). Turns red if the shell-launch exemption
+    // above widens to XPC services.
+    @Test func webKitGPUServiceStillAttributedViaResponsibility() {
+        let safari: pid_t = 700
+        let gpu: pid_t = 701
+        let processes = [
+            RawAudioProcess(objectID: 6, pid: gpu, bundleID: "com.apple.WebKit.GPU")
+        ]
+        let resolved = resolveWithAttribution(
+            bundleID: "com.apple.Safari",
+            processes: processes,
+            parents: [gpu: 1],
+            bundleIDForPID: [safari: "com.apple.Safari"],
+            responsible: [gpu: safari],
+            executablePaths: [gpu: "/System/Library/Frameworks/WebKit.framework/Versions/A/"
+                              + "XPCServices/com.apple.WebKit.GPU.xpc/Contents/MacOS/com.apple.WebKit.GPU"],
+            bundlePaths: ["com.apple.Safari": "/Applications/Safari.app"])
+        #expect(resolved == [AttributedProcess(process: AudioProcess(objectID: 6, pid: gpu), layer: .responsible)])
+    }
+
     // MARK: - T2: attribution-layer reporting (Telemetry diagnosability)
 
     /// Convenience over the pure static attributed entry point — mirrors

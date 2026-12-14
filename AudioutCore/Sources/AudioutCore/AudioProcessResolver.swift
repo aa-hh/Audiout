@@ -70,7 +70,14 @@ import CoreAudio
 ///    `dlsym` (the in-repo precedent is `SystemAudioCaptureTCC.preflight`). It
 ///    answered 953 → 739 (Spotify) live where the parent walk answered nothing.
 ///    Unavailable symbol / non-positive answer / the pid itself ⇒ this layer
-///    contributes nothing, never a crash;
+///    contributes nothing, never a crash. Skipped for a process that reports
+///    a bundle id of its own and runs as the main executable of a top-level
+///    `.app` (`…/<X>.app/Contents/MacOS/<file>`): Music launched from a
+///    Terminal shell has Terminal as its responsible process, and would
+///    otherwise follow Terminal's routing or exclusion. Nested helper apps
+///    and `.xpc` services still match here — Safari's audio comes from
+///    `com.apple.WebKit.GPU.xpc`, attributed only by this layer (live,
+///    2026-12-14);
 /// 3. **bundle-path containment** — a public-API fallback that independently
 ///    catches the same class: the process's executable path lies inside the
 ///    target app's bundle directory. Component-safe, so `/Applications/Spotify.app`
@@ -78,7 +85,7 @@ import CoreAudio
 /// 4. the original parent-pid walk, unchanged, still gated on the process
 ///    reporting no bundle id of its own — the last resort, and deliberately NOT
 ///    widened to own-bundle'd processes (a shell-launched app would otherwise be
-///    attributed to Terminal).
+///    attributed to Terminal — the same case layer 2's exemption covers).
 ///
 /// ## AppKit stays out of Core
 /// Mapping a bare pid to a bundle id — and a bundle id to its on-disk bundle
@@ -300,8 +307,11 @@ public struct AudioProcessResolver: Sendable {
     ) -> AttributionLayer? {
         // Layer 1 — the process reports the target's bundle id itself.
         if isTarget(process.bundleID, target) { return .own }
-        // Layer 2 — responsibility: what TCC would blame this pid on.
-        if isTarget(
+        let executable = executablePath(process.pid)
+        // Layer 2 — responsibility: what TCC would blame this pid on. Skipped
+        // for a separate app launched from another (see the type's doc comment).
+        if !isLaunchedApp(ownBundleID: process.bundleID, executablePath: executable),
+           isTarget(
             responsibleBundleID(
                 pid: process.pid,
                 pidToOwnBundle: pidToOwnBundle,
@@ -309,7 +319,7 @@ public struct AudioProcessResolver: Sendable {
                 bundleIDForPID: bundleIDForPID),
             target) { return .responsible }
         // Layer 3 — the executable lives inside the target's bundle.
-        if isInside(bundlePath: targetBundlePath, executablePath: executablePath(process.pid)) { return .bundlePath }
+        if isInside(bundlePath: targetBundlePath, executablePath: executable) { return .bundlePath }
         // Layer 4 — parent walk, only for a process with no bundle id of its
         // own (see the type's doc comment for why it stays gated).
         if isTarget(
@@ -347,6 +357,21 @@ public struct AudioProcessResolver: Sendable {
         }
         if let bundle = pidToOwnBundle[responsible], !bundle.isEmpty { return bundle }
         return bundleIDForPID(responsible)
+    }
+
+    /// Layer 2's exemption: a process with a bundle id of its own whose
+    /// executable is the main executable of a top-level app
+    /// (`…/<X>.app/Contents/MacOS/<file>`, no `.app` above it) is an app in its
+    /// own right, so whoever launched it is not its owner. A helper nested in
+    /// another app's bundle (`Spotify.app/…/Spotify Helper.app/…`) or an XPC
+    /// service (`com.apple.WebKit.GPU.xpc`, which Safari's audio comes from)
+    /// is not exempt. An unknown path exempts nothing.
+    private static func isLaunchedApp(ownBundleID: String?, executablePath: String?) -> Bool {
+        guard let ownBundleID, !ownBundleID.isEmpty, let executablePath else { return false }
+        let parts = executablePath.split(separator: "/")
+        let appIndices = parts.indices.filter { parts[$0].hasSuffix(".app") }
+        guard appIndices.count == 1, let app = appIndices.first else { return false }
+        return parts.count == app + 4 && parts[app + 1] == "Contents" && parts[app + 2] == "MacOS"
     }
 
     /// Layer 3: is `executablePath` inside the `.app` directory `bundlePath`?

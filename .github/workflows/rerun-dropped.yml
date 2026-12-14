@@ -1,0 +1,62 @@
+name: Re-run jobs GitHub never started
+
+# GitHub's hosted macOS arm64 pool runs short at busy hours. A Mac job that
+# waits too long is then cancelled by GitHub itself, with no runner and no
+# steps, and annotated "The job was not acquired by Runner of type hosted
+# even after multiple attempts" (2026-12-14: nine jobs, 15 to 89 minutes in
+# the queue, while the account ran fewer Mac jobs than its limit). Nothing
+# failed, but the run reads as failed until someone re-runs it. This re-runs
+# it, on a Linux runner so it takes no Mac.
+#
+# A workflow_run workflow only runs from the default branch, so this takes
+# effect once it is on main.
+
+on:
+  workflow_run:
+    workflows: [Tests, License gate]
+    types: [completed]
+
+permissions:
+  actions: write
+  checks: read
+
+jobs:
+  rerun:
+    # Tests reports `failure` through its `tests` job; License gate has no
+    # such job, so a dropped job leaves its run `cancelled`. Attempt 3 and
+    # later are left to a person.
+    if: >-
+      (github.event.workflow_run.conclusion == 'failure' ||
+       github.event.workflow_run.conclusion == 'cancelled') &&
+      github.event.workflow_run.run_attempt < 3
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Re-run if GitHub dropped a job before it started
+        env:
+          GH_TOKEN: ${{ github.token }}
+          R: ${{ github.repository }}
+          RUN: ${{ github.event.workflow_run.id }}
+          WF: ${{ github.event.workflow_run.workflow_id }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          set -eu
+          # A newer run on the branch replaced this one; re-running the old
+          # one would cancel the new one through the concurrency group.
+          newest=$(gh api "repos/$R/actions/workflows/$WF/runs?branch=$BRANCH&per_page=1" --jq '.workflow_runs[0].id')
+          if [ "$newest" != "$RUN" ]; then
+            echo "run $RUN is not the newest on $BRANCH ($newest); leaving it"
+            exit 0
+          fi
+          # Only jobs that never got a runner, and only with GitHub's own
+          # message: a job cancelled by a person or by a newer push stays.
+          for job in $(gh api "repos/$R/actions/runs/$RUN/jobs?per_page=100" \
+              --jq '.jobs[] | select(.conclusion == "cancelled" and (.runner_name // "") == "") | .id'); do
+            if gh api "repos/$R/check-runs/$job/annotations" --jq '.[].message' \
+                | grep -q 'not acquired by Runner'; then
+              echo "job $job was never started by GitHub; re-running run $RUN"
+              gh run rerun "$RUN" --failed -R "$R"
+              exit 0
+            fi
+          done
+          echo "no job in run $RUN was dropped before it started; leaving it"

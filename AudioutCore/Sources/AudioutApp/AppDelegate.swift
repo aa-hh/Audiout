@@ -1005,6 +1005,59 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
         settings.licenseServerChoiceAppcastURL?.absoluteString
     }
 
+    /// Sparkle's handler that installs the downloaded update and relaunches,
+    /// held while an update waits; nil when none is waiting.
+    private var pendingUpdateInstall: (() -> Void)?
+    private var pendingUpdateVersion: String?
+    private var updateReminderTimer: Timer?
+    /// How long "Later" holds off the next ask while the app stays open.
+    private static let updateReminderInterval: TimeInterval = 24 * 60 * 60
+
+    // Sparkle has downloaded an update in the background (`SUAutomaticallyUpdate`)
+    // and will install it when the app quits, whatever this returns. Returning
+    // true takes over the asking: Sparkle's own prompt, which would otherwise
+    // wait a week (`SUScheduledImpatientCheckInterval`), never shows, and no
+    // further update check runs until the next launch. The explicit selector
+    // keeps Sparkle's optional-method lookup from silently missing it.
+    @objc(updater:willInstallUpdateOnQuit:immediateInstallationBlock:)
+    func updater(_ updater: SPUUpdater, willInstallUpdateOnQuit item: SUAppcastItem,
+                 immediateInstallationBlock immediateInstallHandler: @escaping () -> Void) -> Bool {
+        pendingUpdateInstall = immediateInstallHandler
+        pendingUpdateVersion = item.displayVersionString
+        // Asked on the next turn, never inside Sparkle's own callback.
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated { self?.presentUpdateReadyPrompt(reminder: false) }
+        }
+        return true
+    }
+
+    /// "Restart Now" installs and relaunches through Sparkle's handler; "Later"
+    /// leaves the update to install at quit and asks again after
+    /// `updateReminderInterval`. The ask is scheduled after either answer:
+    /// a restart whose quit is cancelled still has the update waiting.
+    @MainActor
+    private func presentUpdateReadyPrompt(reminder: Bool) {
+        updateReminderTimer?.invalidate()
+        updateReminderTimer = nil
+        guard let install = pendingUpdateInstall, !HeadlessRuntime.isActive, !isTerminating else { return }
+        let alert = NSAlert()
+        alert.messageText = pendingUpdateVersion.map { "Audiout \($0) is ready" } ?? "A new version of Audiout is ready"
+        alert.informativeText = "Restart Audiout to start using it. If you choose Later, it installs the next time Audiout quits."
+        alert.addButton(withTitle: "Restart Now")
+        alert.addButton(withTitle: "Later")
+        let wasReminder = reminder ? "true" : "false"
+        Analytics.capture("update:ready_prompt_shown", ["reminder": wasReminder])
+        NSApp.activate(ignoringOtherApps: true)
+        let restart = alert.runModal() == .alertFirstButtonReturn
+        Analytics.capture("update:ready_prompt_answered",
+                          ["choice": restart ? "restart" : "later", "reminder": wasReminder])
+        updateReminderTimer = Timer.scheduledTimer(withTimeInterval: Self.updateReminderInterval,
+                                                   repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.presentUpdateReadyPrompt(reminder: true) }
+        }
+        if restart { install() }
+    }
+
     /// Sparkle, the licence state and the analytics identity — after the
     /// status item, because none of it puts a pixel on screen by itself.
     @MainActor
@@ -3271,10 +3324,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
                 log("level: \(id) rms \(rms)")
             }
             popoverController.updateLevel(rms, for: id)
-            // Drives our Touch Bar's play/pause glyph. Real now-playing state is
-            // gated (MediaRemote never calls back on macOS 27), and this is the
-            // one playback fact we own: we are tapping the audio, so we know
-            // whether any is flowing.
+            // The Touch Bar play/pause glyph's fallback, used only while
+            // macOS's own playing state is unavailable (see NowPlayingMonitor).
             if hasTouchBar { touchBarFullBar.noteAudioLevel(rms) }
             return
         case .appLevel(let bundleID, let rms):

@@ -634,6 +634,18 @@ if ! otool -l "$MACOS_DIR/$EXECUTABLE" | grep -A2 LC_RPATH | grep -q '@executabl
   install_name_tool -add_rpath "@executable_path/../Frameworks" "$MACOS_DIR/$EXECUTABLE"
 fi
 
+# --- Now-playing helper library ----------------------------------------------
+# Loaded by /usr/bin/perl, not by Audiout, so the Touch Bar can read macOS's
+# real playing state (why: AudioutCore/Helpers/AudioutNowPlaying.m). Both
+# architectures, because perl runs as whichever the Mac is. Compiled here and
+# not by SwiftPM: nothing in the package links it. The Frameworks codesign
+# loop below signs it with the other dylibs.
+echo "==> Compiling libAudioutNowPlaying.dylib"
+xcrun clang -dynamiclib -fobjc-arc -arch arm64 -arch x86_64 -mmacosx-version-min="$MIN_MACOS" \
+  -framework Foundation -Wall -Werror \
+  "$REPO_ROOT/AudioutCore/Helpers/AudioutNowPlaying.m" \
+  -o "$FRAMEWORKS_DIR/libAudioutNowPlaying.dylib"
+
 # --- App icon --------------------------------------------------------------
 # The official icon is authored in Icon Composer (scripts/Audiout.icon) as a
 # Liquid Glass icon. Compiling that bundle into the real Liquid Glass asset
@@ -1054,6 +1066,13 @@ if [ -n "${SPARKLE_FEED_URL:-}" ] || [ -n "${SPARKLE_ED_PUBLIC_KEY:-}" ]; then
   plutil -insert SUPublicEDKey -string "$SPARKLE_ED_PUBLIC_KEY" "$PLIST"
   plutil -extract SUFeedURL raw -o - "$PLIST" >/dev/null || { echo "ERROR: SUFeedURL missing from Info.plist" >&2; exit 1; }
   plutil -extract SUPublicEDKey raw -o - "$PLIST" >/dev/null || { echo "ERROR: SUPublicEDKey missing from Info.plist" >&2; exit 1; }
+  # Check daily without first asking permission, and download in the
+  # background; Sparkle installs a downloaded update when the app quits.
+  # AppDelegate's `willInstallUpdateOnQuit` asks the user to restart now or
+  # later. A user who already answered Sparkle's own "check automatically?"
+  # question keeps that answer: these are defaults, and the stored choice wins.
+  plutil -insert SUEnableAutomaticChecks -bool YES "$PLIST"
+  plutil -insert SUAutomaticallyUpdate -bool YES "$PLIST"
 else
   echo "==> Skipping Sparkle appcast keys (set SPARKLE_FEED_URL + SPARKLE_ED_PUBLIC_KEY for an updating release build)"
 fi

@@ -164,6 +164,7 @@ delete the check.
 | `AUDIOUT_BUY_URL` | `AudioutBuyURL` | The "Buy Audiout" button on the first-open gate, in Settings and in the Mixer note. Absent ⇒ all hidden. `make-staging.sh` and `make-release.sh` default it to `https://audiout.app/buy`. |
 | `SPARKLE_FEED_URL` | `SUFeedURL` | Where the updater checks. Defaults to `$AUDIOUT_LICENSE_URL/appcast.xml`. |
 | `SPARKLE_ED_PUBLIC_KEY` | `SUPublicEDKey` | The EdDSA public key update archives are verified against. |
+| (set with the two above) | `SUEnableAutomaticChecks`, `SUAutomaticallyUpdate` | Daily checks without asking first, and a background download that installs when the app quits. The app then asks "Restart Now / Later", and asks again every 24 hours while the update waits. |
 
 All four are optional **to `make-app.sh`**, and each absence is a real product
 state, not a broken build: a build run from source has no license server, so it

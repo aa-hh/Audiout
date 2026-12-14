@@ -548,6 +548,14 @@ import Testing
         #expect(!AppSettings(defaults: defaults).mixerMembershipHintDismissed)
     }
 
+    // Changing the stored key away from `scenes.suggestionsHidden`, or the property's default away from false, turns it red.
+    @Test func scenesSuggestionsHiddenDefaultsFalseAndPersistsUnderItsKey() {
+        let settings = AppSettings(defaults: defaults)
+        #expect(!settings.scenesSuggestionsHidden, "fresh install: suggestions show")
+        settings.scenesSuggestionsHidden = true
+        #expect(defaults.bool(forKey: "scenes.suggestionsHidden"), "persisted under the shipped key")
+    }
+
     // MARK: License check-in (roadmap 054)
 
     @Test func licenseKeyDefaultsNilAndRoundTrips() {

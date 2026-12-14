@@ -205,6 +205,7 @@ public struct AppSettings {
         static let touchBarControls = "general.touchBarControls"
         static let menuBarIconStyle = "general.menuBarIconStyle"
         static let mixerMembershipHintDismissed = "mixer.membershipHintDismissed"
+        static let scenesSuggestionsHidden = "scenes.suggestionsHidden"
         static let installMoveUnreported = "install.moveUnreported"
         static let engineInstallSeed = "engine.installSeed"
     }
@@ -724,6 +725,14 @@ public struct AppSettings {
     public var mixerMembershipHintDismissed: Bool {
         get { defaults.bool(forKey: Keys.mixerMembershipHintDismissed) }
         nonmutating set { defaults.set(newValue, forKey: Keys.mixerMembershipHintDismissed) }
+    }
+
+    /// Whether the Scenes sidebar's suggested scenes are hidden. Set by the
+    /// "Hide" button on the sidebar's "Suggested scenes" header; the block
+    /// shows while this is `false` and there are fewer than 2 scenes.
+    public var scenesSuggestionsHidden: Bool {
+        get { defaults.bool(forKey: Keys.scenesSuggestionsHidden) }
+        nonmutating set { defaults.set(newValue, forKey: Keys.scenesSuggestionsHidden) }
     }
 
     /// The purchase licence key, entered once from the receipt (Settings ›

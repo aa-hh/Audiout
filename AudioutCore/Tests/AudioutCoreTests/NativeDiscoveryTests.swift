@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import Testing
 import AirPlayEngine
 @testable import AudioutCore
@@ -1235,12 +1236,10 @@ import AirPlayEngine
     /// on `NetworkFrameworkBrowser` and covered directly here. Root cause this
     /// guards: a probe that raced onto a dual-stack device's IPv6 link-local
     /// address (`fe80::...%en0`) used to be accepted at face value — RTSP
-    /// control connects (receiver's LED goes green) but the vendored engine
-    /// currently runs with its `ipv6` conffile option OFF, so it can't use
-    /// ANY IPv6 address yet (global or link-local) — audio silently never
-    /// flows. Policy today: IPv4 only. (Deferred: relax to also accept IPv6
-    /// *global* addresses once the engine's ipv6 config is re-enabled and a
-    /// real-hardware PTP-over-IPv6 test proves the media/PTP path works.)
+    /// control connected (receiver's LED went green) but audio never flowed.
+    /// The engine is started with IPv6 on, but PTP timing over IPv6 has never
+    /// been verified on real hardware, so the policy is IPv4 only (owner
+    /// ruling: IPv6-only speakers stay unsupported).
 
     /// IPv4 is the only acceptable family today.
     @Test func ipv4Accepted() {
@@ -1284,10 +1283,11 @@ import AirPlayEngine
         #expect(!NetworkFrameworkBrowser.isLinkLocalIPv6String("2001:db8::1"))
     }
 
-    /// ...but the overall acceptance policy still rejects it: the engine can't
-    /// use ANY IPv6 yet (its `ipv6` conffile option is off), so "global, not
-    /// link-local" isn't enough to be acceptable today.
-    @Test func globalIPv6RejectedByPolicyUntilEngineIPv6Enabled() {
+    /// ...but the overall acceptance policy still rejects it: PTP timing over
+    /// IPv6 has never been verified on real hardware, so "global, not
+    /// link-local" isn't enough to be acceptable today. Turns red if the
+    /// policy starts accepting global IPv6 addresses.
+    @Test func globalIPv6RejectedByPolicy() {
         #expect(!NetworkFrameworkBrowser.isAcceptable(address: "2001:db8::1", family: .ipv6))
     }
 
@@ -1301,6 +1301,33 @@ import AirPlayEngine
         let linkLocalV6 = "fe80::562a:1bff:fe79:89e%en0"
         #expect(NetworkFrameworkBrowser.isAcceptable(address: ipv4, family: .ipv4))
         #expect(!NetworkFrameworkBrowser.isAcceptable(address: linkLocalV6, family: .ipv6))
+    }
+
+    // MARK: Probe lifecycle (NetworkFrameworkBrowser)
+
+    /// Only a failed IPv4 probe falls back to the unconstrained probe; the
+    /// `.cancelled` that follows every successful probe's own `cancel()` does
+    /// not. Turns red if `.cancelled` starts the fallback again, which probes
+    /// every resolved speaker twice and logs a false "resolved ONLY to an
+    /// IPv6" line.
+    @Test func onlyAFailedProbeStartsTheFallback() {
+        #expect(NetworkFrameworkBrowser.startsFallback(after: .failed(.posix(.ECONNREFUSED))))
+        #expect(!NetworkFrameworkBrowser.startsFallback(after: .cancelled))
+        #expect(!NetworkFrameworkBrowser.startsFallback(after: .ready))
+    }
+
+    /// A late `.cancelled`/`.failed` from an older probe leaves a newer
+    /// probe's entry alone; the owning probe still clears its own. Turns red
+    /// if the clear stops checking identity, which lets an old probe drop the
+    /// newer one's entry so `remove` can no longer cancel it.
+    @Test func staleProbeDoesNotClearNewerProbe() {
+        let older = NWConnection(host: "192.0.2.1", port: 7000, using: .tcp)
+        let newer = NWConnection(host: "192.0.2.1", port: 7000, using: .tcp)
+        var probes = ["key": newer]
+        #expect(!NetworkFrameworkBrowser.clearProbe(&probes, resultKey: "key", ifOwnedBy: older))
+        #expect(probes["key"] === newer)
+        #expect(NetworkFrameworkBrowser.clearProbe(&probes, resultKey: "key", ifOwnedBy: newer))
+        #expect(probes["key"] == nil)
     }
 
     // MARK: B9 — `.failed` recreate backoff (NetworkFrameworkBrowser)

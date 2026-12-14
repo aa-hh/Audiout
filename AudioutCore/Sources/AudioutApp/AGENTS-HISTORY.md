@@ -200,3 +200,15 @@ clicks arrive through the delegate's `statusItem(_:didBegin:)`, not the button
 action; on macOS 27 `StatusItemController.buttonClicked` handles secondary
 clicks and presses with no mouse behind them (VoiceOver, keyboard navigation). The code sits inside `#if compiler(>=6.4)`, compiled only by Swift
 6.4 or later, because Xcode 26's SDK lacks the type.
+
+2026-12-14: macOS 27 drops a session begin while one is already active (probed
+by calling the private `_beginExpandedInterfaceSession:` twice: the second
+brought no `didBegin`), so a click on the item with the panel open began
+nothing and the panel stayed open, and a session left behind a closed panel
+swallowed every click. `StatusItemController.primaryMouseClick` now toggles
+for any primary click no session callback handled, and `syncSession` is the
+one place the session is cancelled, never inside `didBegin`. A `didEnd` from
+the app's own cancel no longer closes the panel. Decision-log lines
+`status_click`, `status_session_began` and `status_session_ended` (category
+`surface`) record each step; which of the session and the button action
+arrives first for one click is still unmeasured.

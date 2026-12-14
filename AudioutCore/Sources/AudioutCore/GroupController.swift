@@ -232,6 +232,9 @@ public final class GroupController {
     private var pendingBluetoothRestoreIDs: Set<String> = []
     private var bluetoothRestoreDeadline: Date?
 
+    /// The output set last handed to the backend. See ``applyNewlyDiscoveredMembers()``.
+    private var appliedOutputIDs: Set<String> = []
+
     /// Establish the out-of-the-box default once the fleet is known (SPEC §9b):
     /// **Current Device toggled ON**, Main Out = Selected Devices ⇒ passthrough.
     /// No-op once established or if a selection already exists. The app calls
@@ -251,6 +254,7 @@ public final class GroupController {
     /// does, and is dropped from the selection if it never does.
     public func ensureDefaultSelection() {
         settleBluetoothRestore()
+        applyNewlyDiscoveredMembers()
         guard !loadedPersistedRouting, selectedDeviceIDs.isEmpty else { return }
         guard let local = devices.first(where: \.isLocalDevice) else { return }
         // Opt-in resume (Settings › General "Reconnect last speakers when
@@ -315,7 +319,8 @@ public final class GroupController {
     /// Only Bluetooth ids wait: a paired speaker loses its link when the app
     /// quits, reaches the snapshot only after the Bluetooth enumeration lands
     /// (after the first update), and the app must open the link itself. AirPlay
-    /// ids stay one-shot on purpose (the 2026-07-17 decision note in `init`).
+    /// ids never wait or drop; one that appears late is routed by
+    /// ``applyNewlyDiscoveredMembers()`` like any other new Main Out member.
     /// An id that appears gets the output set first, so the backend already
     /// expects it, then `retryOutput`, the same connect a click on a greyed row
     /// sends; `setOutputSet` alone never opens a Bluetooth link
@@ -747,6 +752,37 @@ public final class GroupController {
         onStateDidChange?()
     }
 
+    /// Hand `ids` to the backend as the output set, remember it, and let per-app
+    /// redirects on those speakers yield.
+    private func pushOutputSet(_ ids: Set<String>) {
+        backend.setOutputSet(ids)
+        appliedOutputIDs = ids
+        onMainOutMembersChanged?(ids)
+    }
+
+    /// Route a Main Out member that entered the device snapshot after the last
+    /// apply. Every apply drops undiscovered ids (``routableOutputIDs``), and the
+    /// backend records intent only for ids it knows, so without this a speaker
+    /// discovered late stays ticked and never connects. At launch that is every
+    /// restored AirPlay speaker: the Mac's own device reaches the first snapshot
+    /// before Bonjour starts. Runs only when a member is new to the snapshot,
+    /// because `setOutputSet` ends a handoff to macOS. A scene member also gets
+    /// its remembered level, which activation sent while the backend did not
+    /// know the id. An id that leaves the snapshot is forgotten here, so its
+    /// return counts as new.
+    private func applyNewlyDiscoveredMembers() {
+        let routable = routableOutputIDs
+        appliedOutputIDs.formIntersection(routable)
+        let appeared = routable.subtracting(appliedOutputIDs)
+        guard loadedPersistedRouting, !appeared.isEmpty else { return }
+        pushOutputSet(routable)
+        if case .group(let id) = mainOut, let group = groups.first(where: { $0.id == id }) {
+            for memberID in appeared.sorted() {
+                if let volume = group.memberVolumes[memberID] { backend.setVolume(volume, for: memberID) }
+            }
+        }
+    }
+
     /// Realize `mainOut` against the backend's output set.
     /// - `.selectedDevices` → output set = the AirPlay members of the set. The
     ///   local device is never a backend output (it's the Mac itself); when the
@@ -764,10 +800,9 @@ public final class GroupController {
             // output set — so this set stays exactly Selected Devices' AirPlay
             // members. Routing one app must never push the whole system mix to that
             // device (the original per-app-routing bug).
-            backend.setOutputSet(routableOutputIDs)
             // A speaker just selected into Main Out wins that speaker; any per-app
             // redirect still pointed at it yields (one role per speaker).
-            onMainOutMembersChanged?(routableOutputIDs)
+            pushOutputSet(routableOutputIDs)
         case .group(let id):
             activateGroup(id: id)
         }
@@ -866,9 +901,7 @@ public final class GroupController {
         // `activateGroup` is deliberately not used because it clears mute bookkeeping and replays
         // remembered volumes.
         if mainOut == .group(id: group.id), previousMembers != Set(group.memberIDs) {
-            let airplayMembers = routableOutputs(in: group.memberIDs)
-            backend.setOutputSet(airplayMembers)
-            onMainOutMembersChanged?(airplayMembers)
+            pushOutputSet(routableOutputs(in: group.memberIDs))
         }
         onStateDidChange?()
         return group
@@ -1008,11 +1041,9 @@ public final class GroupController {
         // App-route redirect targets are still NOT unioned in (T7) — a redirected
         // app reaches its device through the per-app capture path, not this
         // whole-system set.
-        let airplayMembers = routableOutputs(in: group.memberIDs)
-        backend.setOutputSet(airplayMembers)
         // Activating a group wins every speaker it contains; per-app redirects
         // still pointed at any of them yield (one role per speaker).
-        onMainOutMembersChanged?(airplayMembers)
+        pushOutputSet(routableOutputs(in: group.memberIDs))
         for memberID in group.memberIDs {
             // …and the Mac is skipped here too: its "volume" is the Mac's SYSTEM
             // output level (`NativeBackend.setVolume`'s local branch writes Core

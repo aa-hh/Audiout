@@ -50,6 +50,10 @@ enum airplay_events
   AIRPLAY_EVENT_PAUSE,
   AIRPLAY_EVENT_NEXT,
   AIRPLAY_EVENT_PREV,
+  // [AirPlayEngine vendored change 2026-11-17] plps (the toggle) and dvlc (the
+  // speaker's own new volume), from upstream 8ed84f2b.
+  AIRPLAY_EVENT_TOGGLE,
+  AIRPLAY_EVENT_VOLUME,
 };
 
 struct airplay_events_client
@@ -154,7 +158,7 @@ client_add(const char *name, uint64_t device_id, int fd, const uint8_t *key, siz
       goto error;
     }
 
-  client->cipher_ctx = pair_cipher_new(PAIR_CLIENT_HOMEKIT_NORMAL, 1, key, key_len);
+  client->cipher_ctx = pair_cipher_new(PAIR_CLIENT_HOMEKIT_NORMAL, PAIR_CHANNEL_EVENTS, key, key_len, NULL);
   if (!client->cipher_ctx)
     {
       DPRINTF(E_LOG, L_AIRPLAY, "Could not listen for AirPlay events from '%s': Could not create ciphering context\n", name);
@@ -257,8 +261,92 @@ body_find(uint8_t **body, size_t *body_len, uint8_t *in, size_t in_len)
   return -1;
 }
 
+// [AirPlayEngine vendored change 2026-11-17] Ported from upstream f90d4bae
+// (rtsp_incomplete), plus *msg_len so incoming_cb can answer each message in a
+// buffer that holds more than one. A HomePod sends a ~965 byte Siri command as
+// 920 + 45 bytes; parsing each read on its own dropped both halves.
+//
+// Returns 1 if the RTSP message is not fully received yet (headers or body
+// still incomplete), 0 if it is complete (*msg_len = its length; headers only
+// when there is no Content-Length), -1 if the buffer or the announced body is
+// implausibly large and should be discarded
+#define RTSP_EVENT_MAX_LEN 65536
 static int
-rtsp_parse(enum airplay_events *event, uint8_t *in, size_t in_len)
+rtsp_incomplete(const uint8_t *in, size_t in_len, size_t *msg_len)
+{
+  const char *hdr_end;
+  const char *cl;
+  size_t hdr_len;
+  size_t content_length;
+
+  if (in_len > RTSP_EVENT_MAX_LEN)
+    return -1;
+
+  hdr_end = memmem(in, in_len, "\r\n\r\n", 4);
+  if (!hdr_end)
+    return 1;
+
+  hdr_len = hdr_end + 4 - (const char *)in;
+
+  cl = memmem(in, hdr_len, "Content-Length:", 15);
+  if (!cl)
+    {
+      *msg_len = hdr_len;
+      return 0;
+    }
+
+  // The header region always ends with "\r\n\r\n", so strtoul will stop
+  // before the end of the buffer
+  content_length = strtoul(cl + 15, NULL, 10);
+  if (content_length > RTSP_EVENT_MAX_LEN) // Also keeps the sum below from wrapping
+    return -1;
+
+  if (in_len < hdr_len + content_length)
+    return 1;
+
+  *msg_len = hdr_len + content_length;
+  return 0;
+}
+
+// [AirPlayEngine vendored change 2026-11-17] From upstream 8ed84f2b.
+// The volume of a dvlc event (0 to 1), at the top level or in params
+static int
+event_volume_get(double *volume, plist_t request)
+{
+  plist_t item;
+  plist_t params;
+  uint64_t uval;
+
+  item = plist_dict_get_item(request, "volume");
+  if (!item)
+    {
+      params = plist_dict_get_item(request, "params");
+      if (params && plist_get_node_type(params) == PLIST_DICT)
+	item = plist_dict_get_item(params, "volume");
+    }
+
+  if (!item)
+    return -1;
+
+  if (plist_get_node_type(item) == PLIST_REAL)
+    plist_get_real_val(item, volume);
+  else if (plist_get_node_type(item) == PLIST_UINT) // e.g. 0 or 1
+    {
+      plist_get_uint_val(item, &uval);
+      *volume = uval;
+    }
+  else
+    return -1;
+
+  if (*volume < 0.0 || *volume > 1.0)
+    return -1;
+
+  return 0;
+}
+
+// [AirPlayEngine vendored change 2026-11-17] *volume out for dvlc (upstream 8ed84f2b)
+static int
+rtsp_parse(enum airplay_events *event, double *volume, uint8_t *in, size_t in_len)
 {
   uint8_t *body;
   size_t body_len;
@@ -317,6 +405,13 @@ rtsp_parse(enum airplay_events *event, uint8_t *in, size_t in_len)
     *event = AIRPLAY_EVENT_NEXT;
   else if (strcmp(value, "pitm") == 0)
     *event = AIRPLAY_EVENT_PREV;
+  // [AirPlayEngine vendored change 2026-11-17] From upstream 8ed84f2b: plps was
+  // ignored, and dvlc fell to UNKNOWN, so a volume change made with Siri or the
+  // speaker's buttons was dropped without a log line.
+  else if (strcmp(value, "plps") == 0)
+    *event = AIRPLAY_EVENT_TOGGLE;
+  else if (strcmp(value, "dvlc") == 0 && event_volume_get(volume, request) == 0)
+    *event = AIRPLAY_EVENT_VOLUME; // The device changed its volume (Siri, buttons)
   else
     *event = AIRPLAY_EVENT_UNKNOWN;
 
@@ -565,17 +660,32 @@ event_bplist_volume(const uint8_t *in, size_t in_len, double *out, char **xml_ou
 
 /* --------------------------- Message handling ----------------------------- */
 
+// [AirPlayEngine vendored change 2026-11-17] From upstream 8ed84f2b: play and
+// paus both toggled, so a remote with a stale state did the opposite of what
+// was asked; now only plps toggles. player_get_status reports PLAY_PLAYING
+// while the host is writing audible audio (shims/player.c). Not ported:
+// upstream's start after next/prev, because here start fires the Mac's
+// play/pause toggle and would pause the track it just skipped to. dvlc goes to
+// the app instead of upstream's player_volume_setraw_speaker.
 static void
-handle_event(enum airplay_events event)
+handle_event(struct airplay_events_client *client, enum airplay_events event, double volume)
 {
   struct player_status status;
-
-  player_get_status(&status);
 
   switch (event)
     {
       case AIRPLAY_EVENT_PLAY:
+	player_get_status(&status);
+	if (status.status != PLAY_PLAYING)
+	  player_playback_start();
+	break;
       case AIRPLAY_EVENT_PAUSE:
+	player_get_status(&status);
+	if (status.status == PLAY_PLAYING)
+	  player_playback_pause();
+	break;
+      case AIRPLAY_EVENT_TOGGLE:
+	player_get_status(&status);
 	if (status.status == PLAY_PLAYING)
 	  player_playback_pause();
 	else
@@ -586,6 +696,10 @@ handle_event(enum airplay_events event)
 	break;
       case AIRPLAY_EVENT_PREV:
 	player_playback_prev();
+	break;
+      case AIRPLAY_EVENT_VOLUME:
+	DPRINTF(E_INFO, L_AIRPLAY, "'%s' changed its volume to %.3f (0..1)\n", client->name, volume);
+	airplayengine_remote_fire(client->device_id, AIRPLAYENGINE_REMOTE_VOLUME, volume);
 	break;
       default:
 	return;
@@ -635,14 +749,110 @@ respond(struct airplay_events_client *client)
   return -1;
 }
 
+// [AirPlayEngine vendored change 2026-11-17] The parse and dispatch half of
+// what was incoming_cb, for ONE complete message (the caller reassembles and
+// answers). Entry 7's order is kept: the text `volume:` line, then the bplist
+// transport command, then the best-effort bplist volume search.
+static void
+message_handle(struct airplay_events_client *client, uint8_t *plain, size_t plain_len)
+{
+  enum airplay_events event;
+  double volume = 0.0;
+  int ret;
+
+  // 1) The receiver reporting a change to its OWN volume (SET_PARAMETER
+  //    volume: <dB>). Route it to the app so that speaker's slider follows the
+  //    knob.
+  if (volume_parse(plain, plain_len, &volume) == 0)
+    {
+      DPRINTF(E_INFO, L_AIRPLAY, "'%s' set its own volume to %.3f (0..1)\n", client->name, volume);
+      airplayengine_remote_fire(client->device_id, AIRPLAYENGINE_REMOTE_VOLUME, volume);
+      return;
+    }
+
+  // 2) A transport command or dvlc (bplist sendMediaRemoteCommand).
+  ret = rtsp_parse(&event, &volume, plain, plain_len);
+  if (ret == 0)
+    {
+      handle_event(client, event, volume);
+      return;
+    }
+
+  // 3) Neither a text volume line nor a sendMediaRemoteCommand. Best effort:
+  //    many receivers report their own volume as a bplist rather than a text
+  //    `volume:` line. Pull a volume out of it if we can, and ALWAYS log the
+  //    plist's structure (readable XML at the always-on level) so a live test
+  //    reveals the exact format of anything we don't yet handle.
+  char *xml = NULL;
+  int vret = event_bplist_volume(plain, plain_len, &volume, &xml);
+
+  if (xml)
+    {
+      DPRINTF(E_LOG, L_AIRPLAY, "Unhandled AirPlay event from '%s' (%zu bytes), plist:\n%s\n", client->name, plain_len, xml);
+      free(xml);
+    }
+  else
+    {
+      DPRINTF(E_LOG, L_AIRPLAY, "Unhandled AirPlay event from '%s' (%zu bytes, no plist body)\n", client->name, plain_len);
+    }
+  DHEXDUMP(E_DBG, L_AIRPLAY, plain, plain_len, "Unhandled AirPlay event\n");
+
+  if (vret == 0)
+    {
+      DPRINTF(E_INFO, L_AIRPLAY, "Best-effort: '%s' volume -> %.3f (0..1)\n", client->name, volume);
+      airplayengine_remote_fire(client->device_id, AIRPLAYENGINE_REMOTE_VOLUME, volume);
+    }
+}
+
+// [AirPlayEngine vendored change 2026-11-17] Reassembly (upstream f90d4bae)
+// runs before any parsing, so no path sees half a message, and every complete
+// message is answered, known or not (upstream 8ed84f2b: an Apple sender always
+// answers, or the device may consider the channel dead). Returns the number of
+// messages answered, or -1 if an answer could not be sent.
+static int
+pending_process(struct airplay_events_client *client, int (*answer)(struct airplay_events_client *))
+{
+  uint8_t *plain;
+  size_t plain_len;
+  size_t msg_len;
+  int answered = 0;
+  int ret;
+
+  while ((plain_len = evbuffer_get_length(client->pending)) > 0)
+    {
+      plain = evbuffer_pullup(client->pending, -1);
+
+      ret = rtsp_incomplete(plain, plain_len, &msg_len);
+      if (ret > 0)
+	{
+	  DPRINTF(E_DBG, L_AIRPLAY, "Incomplete AirPlay event (%zu bytes so far), waiting for more data\n", plain_len);
+	  break;
+	}
+      else if (ret < 0)
+	{
+	  DPRINTF(E_WARN, L_AIRPLAY, "Discarding oversized AirPlay event from '%s' (%zu bytes)\n", client->name, plain_len);
+	  evbuffer_drain(client->pending, -1);
+	  break;
+	}
+
+      message_handle(client, plain, msg_len);
+      evbuffer_drain(client->pending, msg_len);
+
+      if (answer(client) < 0)
+	{
+	  DPRINTF(E_WARN, L_AIRPLAY, "Could not send AirPlay event response\n");
+	  return -1;
+	}
+      answered++;
+    }
+
+  return answered;
+}
+
 static void
 incoming_cb(int fd, short what, void *arg)
 {
   struct airplay_events_client *client = arg;
-  enum airplay_events event;
-  double volume;
-  uint8_t *plain;
-  size_t plain_len;
   int ret;
 
   DPRINTF(E_DBG, L_AIRPLAY, "AirPlay event from '%s'\n", client->name);
@@ -666,85 +876,51 @@ incoming_cb(int fd, short what, void *arg)
       goto disconnect;
     }
 
-  plain = evbuffer_pullup(client->pending, -1);
-  plain_len = evbuffer_get_length(client->pending);
-
-  // 1) The receiver reporting a change to its OWN volume (SET_PARAMETER
-  //    volume: <dB>). Route it to the app so that speaker's slider follows the
-  //    knob, acknowledge, and we're done with this message.
-  if (volume_parse(plain, plain_len, &volume) == 0)
-    {
-      DPRINTF(E_INFO, L_AIRPLAY, "'%s' set its own volume to %.3f (0..1)\n", client->name, volume);
-      airplayengine_remote_fire(client->device_id, AIRPLAYENGINE_REMOTE_VOLUME, volume);
-      evbuffer_drain(client->pending, -1);
-
-      ret = respond(client);
-      if (ret < 0)
-	{
-	  DPRINTF(E_WARN, L_AIRPLAY, "Could not send AirPlay event response\n");
-	  goto disconnect;
-	}
-      return;
-    }
-
-  // 2) A transport command (bplist sendMediaRemoteCommand: play/pause/next/prev).
-  ret = rtsp_parse(&event, plain, plain_len);
-  if (ret < 0) // Neither a text volume line nor a known transport command.
-    {
-      // Best effort: many receivers report their own volume as a bplist rather
-      // than a text `volume:` line. Pull a volume out of it if we can, and ALWAYS
-      // log the plist's structure (readable XML at the always-on level) so a live
-      // test reveals the exact format of anything we don't yet handle.
-      double vol;
-      char *xml = NULL;
-      int vret = event_bplist_volume(plain, plain_len, &vol, &xml);
-
-      if (xml)
-	{
-	  DPRINTF(E_LOG, L_AIRPLAY, "Unhandled AirPlay event from '%s' (%zu bytes), plist:\n%s\n", client->name, plain_len, xml);
-	  free(xml);
-	}
-      else
-	{
-	  DPRINTF(E_LOG, L_AIRPLAY, "Unhandled AirPlay event from '%s' (%zu bytes, no plist body)\n", client->name, plain_len);
-	}
-      DHEXDUMP(E_DBG, L_AIRPLAY, plain, plain_len, "Unhandled AirPlay event\n");
-
-      if (vret == 0)
-	{
-	  DPRINTF(E_INFO, L_AIRPLAY, "Best-effort: '%s' volume -> %.3f (0..1)\n", client->name, vol);
-	  airplayengine_remote_fire(client->device_id, AIRPLAYENGINE_REMOTE_VOLUME, vol);
-	  evbuffer_drain(client->pending, -1);
-	  if (respond(client) < 0)
-	    goto disconnect;
-	  return;
-	}
-
-      evbuffer_drain(client->pending, -1);
-      return;
-    }
-  else if (ret == 1)
-    {
-      DPRINTF(E_SPAM, L_AIRPLAY, "Incomplete RTSP event message, waiting for more data\n");
-      return;
-    }
-
-  evbuffer_drain(client->pending, -1);
-
-  handle_event(event);
-
-  ret = respond(client);
-  if (ret < 0)
-    {
-      DPRINTF(E_WARN, L_AIRPLAY, "Could not send AirPlay event response\n");
-      goto disconnect;
-    }
+  // [AirPlayEngine vendored change 2026-11-17] Parse, dispatch and answer moved
+  // into pending_process (reassembly, upstream f90d4bae).
+  if (pending_process(client, respond) < 0)
+    goto disconnect;
 
   return;
 
  disconnect:
   client_remove(client);
   return;
+}
+
+/* [AirPlayEngine vendored change 2026-11-17] TEST SEAM, not a shipping API (see
+ * engine_bridge.h). One client with no socket and no cipher; its answers are
+ * counted instead of sent. */
+static struct airplay_events_client *test_client;
+
+static int
+test_answer(struct airplay_events_client *client)
+{
+  return 0;
+}
+
+int
+airplay_events_test_feed(uint64_t device_id, const uint8_t *data, size_t len)
+{
+  if (!test_client)
+    {
+      CHECK_NULL(L_AIRPLAY, test_client = calloc(1, sizeof(struct airplay_events_client)));
+      CHECK_NULL(L_AIRPLAY, test_client->name = strdup("test"));
+      CHECK_NULL(L_AIRPLAY, test_client->incoming = evbuffer_new());
+      CHECK_NULL(L_AIRPLAY, test_client->pending = evbuffer_new());
+      test_client->fd = -1;
+    }
+
+  test_client->device_id = device_id;
+  evbuffer_add(test_client->pending, data, len);
+  return pending_process(test_client, test_answer);
+}
+
+void
+airplay_events_test_reset(void)
+{
+  client_free(test_client);
+  test_client = NULL;
 }
 
 /* -------------------- Event loop (thread: airplay events ) ---------------- */

@@ -8,7 +8,8 @@
 // engine_bridge.h (the non-static bridge the Swift layer calls) and
 // engine_workgroup.h. The vendored sender, pairing, RTSP and PTP sources
 // include their own headers through the target's header search paths, not
-// through this file — so nothing vendored is exposed here.
+// through this file — so nothing vendored is exposed here except pair_ap's
+// public API header (pair.h, below), which the tests drive directly.
 
 #ifndef CAIRPLAYENGINE_H
 #define CAIRPLAYENGINE_H
@@ -35,6 +36,11 @@
 #include "../shims/outputs.h"
 #include "../shims/engine_bridge.h" /* T-API-1: non-static discovery-in bridge */
 #include "../shims/engine_workgroup.h" /* T5: os_workgroup_join/leave, unreachable from Swift directly */
+
+/* pair_ap's public API (MIT, self-contained: stdint.h only). Exposed so
+ * PairApParseTests can feed malformed pairing replies through
+ * pair_setup_response1(). Swift production code does not call it. */
+#include "../pair_ap/pair.h"
 
 /* Vendored, license-labeled clusters (see docs/license-inventory.md):
  * - sender/   GPL-2.0-or-later  (the extracted AirPlay 2 sender)

@@ -16,9 +16,9 @@
 // device-list change events are surfaced to Swift by the app layer that drove
 // discovery, not from inside the C cluster.
 //
-// The playback controls + player_get_status remain audio-only-sender no-ops
-// (seam-map §3.6): airplay_events.c's receiver->sender remote-control path has
-// nothing to drive in a one-way audio sender.
+// player_get_status reports PLAY_PLAYING while the host is writing audible
+// audio, and the playback controls forward to the app as Mac media keys (see
+// the comment above player_playback_start).
 
 #include "player.h"
 #include "outputs.h" /* outputs_device_add/get/remove/free + struct output_device */
@@ -27,14 +27,40 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
+/* How long after the last audible host write the Mac still counts as playing.
+ * Long enough to ride over a quiet beat or a gap between tracks. */
+#define PLAYER_AUDIBLE_WINDOW_NS 1500000000ULL
+
+static enum play_status
+status_at(uint64_t now_ns)
+{
+  uint64_t last = outputs_host_audible_ns();
+
+  return (last && now_ns >= last && now_ns - last < PLAYER_AUDIBLE_WINDOW_NS) ? PLAY_PLAYING : PLAY_STOPPED;
+}
+
+int
+player_status_at_for_test(uint64_t now_ns)
+{
+  return status_at(now_ns);
+}
+
+// There is no player here, so "playing" means the Mac is sending sound. The
+// speaker's play and pause commands (airplay_events.c handle_event) need it:
+// macOS has only a play/pause toggle key, so "pause" must not fire while
+// nothing plays, or it would start playback.
 int
 player_get_status(struct player_status *status)
 {
-  if (status)
-    memset(status, 0, sizeof(*status));
-  // Audio-only sender: no transport state to reflect. PLAY_STOPPED (0 here)
-  // is a safe answer; airplay_events.c only compares against PLAY_PLAYING.
+  struct timespec now;
+
+  if (!status)
+    return 0;
+
+  clock_gettime(CLOCK_MONOTONIC, &now);
+  status->status = status_at((uint64_t)now.tv_sec * 1000000000ULL + (uint64_t)now.tv_nsec);
   return 0;
 }
 
@@ -119,12 +145,11 @@ player_device_remove(void *device)
 // the user pressed a transport key ON THE SPEAKER, which we turn into a Mac
 // media key upstream so the actual media app (Spotify/Music/…) responds.
 //
-// handle_event() collapses the device's play AND pause into player_playback_start
-// (player_get_status is always PLAY_STOPPED for an audio-only sender, so the
-// "if PLAYING -> pause else -> start" branch always starts), and macOS exposes a
-// single Play/Pause TOGGLE media key anyway — so start and pause both map to
-// AIRPLAYENGINE_REMOTE_PLAYPAUSE. device_id is 0 (transport is global: one Mac
-// media session) and volume is -1 (unused for transport).
+// macOS exposes a single Play/Pause TOGGLE media key, so start and pause both
+// map to AIRPLAYENGINE_REMOTE_PLAYPAUSE; handle_event only calls start when
+// nothing plays and pause when something does, so the toggle lands the right
+// way. device_id is 0 (transport is global: one Mac media session) and volume
+// is -1 (unused for transport).
 int
 player_playback_start(void) { airplayengine_remote_fire(0, AIRPLAYENGINE_REMOTE_PLAYPAUSE, -1.0); return 0; }
 

@@ -119,6 +119,166 @@ extension SerializedEngineState {
             try await reader.next()
         }
     }
+
+    // MARK: - The event channel (sender/airplay_events.c), fed through its test seam.
+    //
+    // `airplay_events_test_feed` runs the real reassembly, parse and dispatch
+    // on plaintext, as if decrypted from one socket read, and returns how many
+    // complete messages were answered.
+
+    private static let sentinel = RemoteEvent.transport(.previous)
+
+    /// An RTSP POST /command carrying a binary plist, the shape a HomePod sends.
+    private func command(_ value: String, _ extra: [String: Any] = [:]) -> [UInt8] {
+        var dict: [String: Any] = ["type": "sendMediaRemoteCommand", "value": value]
+        dict.merge(extra) { $1 }
+        return post(dict)
+    }
+
+    private func post(_ dict: [String: Any]) -> [UInt8] {
+        let body = try! PropertyListSerialization.data(fromPropertyList: dict, format: .binary, options: 0)
+        let head = "POST /command RTSP/1.0\r\nCSeq: 7\r\nContent-Type: application/x-apple-binary-plist\r\nContent-Length: \(body.count)\r\n\r\n"
+        return Array(head.utf8) + Array(body)
+    }
+
+    private func feed(_ bytes: ArraySlice<UInt8>, device: UInt64 = 0) -> Int32 {
+        Array(bytes).withUnsafeBufferPointer { airplay_events_test_feed(device, $0.baseAddress, $0.count) }
+    }
+
+    /// Fires the sentinel, then returns every event delivered before it.
+    private func eventsBeforeSentinel(_ reader: RemoteEventReader) async throws -> [RemoteEvent] {
+        airplayengine_remote_fire(0, AIRPLAYENGINE_REMOTE_PREVIOUS, -1)
+        var events: [RemoteEvent] = []
+        while true {
+            let event = try await reader.next()
+            if event == Self.sentinel { return events }
+            events.append(event)
+        }
+    }
+
+    private func monotonicNanos() -> UInt64 {
+        var t = timespec()
+        clock_gettime(CLOCK_MONOTONIC, &t)
+        return UInt64(t.tv_sec) * 1_000_000_000 + UInt64(t.tv_nsec)
+    }
+
+    // Turns red if incoming_cb parses each read on its own again (the HomePod's
+    // 920 + 45 byte Siri command then fires nothing), or drains the whole buffer
+    // after one message so a second message read with it goes unanswered.
+    @Test func eventSplitAcrossReadsIsHandledOnce() async throws {
+        let engine = AirPlayEngine()
+        await engine.enterHeadlessTestMode()
+        airplay_events_test_reset()
+        let reader = RemoteEventReader(engine.makeRemoteEventStream())
+
+        // About 1 KB, like the Siri command a HomePod sends as 920 + 45 bytes.
+        let first = command("nitm", ["padding": String(repeating: "x", count: 800)])
+        let bytes = first + command("nitm")
+        let split = first.count - 45
+        let cut = first.count + 40 // the rest of the first message, the second's head
+
+        #expect(feed(bytes[..<split]) == 0, "half a message must wait, not be parsed")
+        #expect(feed(bytes[split..<cut]) == 1)
+        #expect(feed(bytes[cut...]) == 1)
+        #expect(try await eventsBeforeSentinel(reader) == [.transport(.next), .transport(.next)])
+
+        airplay_events_test_reset()
+        await engine.stop()
+    }
+
+    // Turns red if rtsp_parse stops mapping dvlc (it fell to UNKNOWN and was
+    // dropped silently), or reads only one of the top-level / params places.
+    @Test func dvlcFiresTheSpeakersOwnVolume() async throws {
+        let engine = AirPlayEngine()
+        await engine.enterHeadlessTestMode()
+        airplay_events_test_reset()
+        let reader = RemoteEventReader(engine.makeRemoteEventStream())
+
+        #expect(feed(command("dvlc", ["params": ["volume": 0.25]])[...], device: 0x77) == 1)
+        #expect(feed(command("dvlc", ["volume": 1])[...], device: 0x77) == 1)
+        #expect(try await eventsBeforeSentinel(reader) == [
+            .volume(OutputID(rawValue: 0x77), level: 0.25),
+            .volume(OutputID(rawValue: 0x77), level: 1.0),
+        ])
+
+        airplay_events_test_reset()
+        await engine.stop()
+    }
+
+    // Turns red if play or paus go back to toggling regardless of state (a
+    // HomePod's "pause" would then start playback on an idle Mac), or plps is
+    // ignored again.
+    @Test(arguments: [
+        (false, "play", true),
+        (true, "play", false),
+        (false, "paus", false),
+        (true, "paus", true),
+        (false, "plps", true),
+        (true, "plps", true),
+    ])
+    func transportCommandFollowsPlayingState(playing: Bool, value: String, fires: Bool) async throws {
+        let engine = AirPlayEngine()
+        await engine.enterHeadlessTestMode()
+        airplay_events_test_reset()
+        let reader = RemoteEventReader(engine.makeRemoteEventStream())
+        outputs_host_audible_ns_set_for_test(playing ? monotonicNanos() : 0)
+
+        #expect(feed(command(value)[...]) == 1)
+        #expect(try await eventsBeforeSentinel(reader) == (fires ? [.transport(.playPause)] : []))
+
+        outputs_host_audible_ns_set_for_test(0)
+        airplay_events_test_reset()
+        await engine.stop()
+    }
+
+    // Turns red if a message the engine does not use (a non-command plist, a
+    // message with no plist body) goes unanswered again; Apple senders always
+    // answer, or the device may treat the channel as dead.
+    @Test func unknownEventsAreAnswered() async throws {
+        let engine = AirPlayEngine()
+        await engine.enterHeadlessTestMode()
+        airplay_events_test_reset()
+        let reader = RemoteEventReader(engine.makeRemoteEventStream())
+
+        #expect(feed(post(["type": "updateInfo"])[...]) == 1)
+        #expect(feed(Array("GET_PARAMETER /x RTSP/1.0\r\nCSeq: 3\r\n\r\n".utf8)[...]) == 1)
+        #expect(feed(command("zzzz")[...]) == 1)
+        #expect(try await eventsBeforeSentinel(reader) == [])
+
+        airplay_events_test_reset()
+        await engine.stop()
+    }
+
+    // Turns red if player_get_status goes back to always reporting stopped, if
+    // the host write path stops stamping loud audio (or stamps quiet audio, or
+    // only checks the first sample), or the 1.5 s window changes.
+    @Test func playerStatusFollowsAudibleHostWrites() async {
+        let engine = AirPlayEngine()
+        await engine.enterHeadlessTestMode()
+        outputs_host_audible_ns_set_for_test(0)
+        let pts = timespec(tv_sec: 0, tv_nsec: 0)
+
+        // 352 stereo frames at +/-66, the loudest that still counts as silence.
+        var samples = [Int16](repeating: 0, count: 704)
+        for i in samples.indices { samples[i] = i.isMultiple(of: 2) ? 66 : -66 }
+        engine.write(pcm: samples.withUnsafeBytes { Data($0) }, pts: pts)
+        #expect(outputs_host_audible_ns() == 0)
+        var status = player_status()
+        player_get_status(&status)
+        #expect(status.status == PLAY_STOPPED)
+
+        samples[samples.count - 1] = 67 // one loud sample, at the very end
+        engine.write(pcm: samples.withUnsafeBytes { Data($0) }, pts: pts)
+        let stamp = outputs_host_audible_ns()
+        #expect(stamp != 0)
+        player_get_status(&status)
+        #expect(status.status == PLAY_PLAYING)
+        #expect(player_status_at_for_test(stamp + 1_400_000_000) == Int32(PLAY_PLAYING.rawValue))
+        #expect(player_status_at_for_test(stamp + 1_600_000_000) == Int32(PLAY_STOPPED.rawValue))
+
+        outputs_host_audible_ns_set_for_test(0)
+        await engine.stop()
+    }
 }
 
 } // extension SerializedEngineState

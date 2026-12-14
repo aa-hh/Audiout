@@ -249,6 +249,11 @@ outputs_set_buffer_duration_ms(uint64_t ms);
 bool
 outputs_exclusive_mode_get(void);
 
+/* CLOCK_MONOTONIC ns of the host's last audible write (0 = never); see
+ * player_get_status. Any thread. */
+uint64_t
+outputs_host_audible_ns(void);
+
 int
 outputs_device_session_add(uint64_t device_id, void *session);
 

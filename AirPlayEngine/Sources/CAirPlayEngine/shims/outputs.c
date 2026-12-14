@@ -28,6 +28,7 @@
 #include <stddef.h>
 #include <string.h> /* memset */
 #include <inttypes.h> /* PRIu64 (start-buffer clamp log) */
+#include <stdatomic.h>
 
 /* The player thread's libevent base. airplay.c declares `extern struct
  * event_base *evbase_player;` (airplay.c:459) and uses it to own the timing/
@@ -675,6 +676,65 @@ outputs_idle_fill_end_pts_for_test(uint32_t stream_id)
   return entry ? entry->end_pts : none;
 }
 
+/* When the host last wrote audible audio, as CLOCK_MONOTONIC nanoseconds; 0
+ * means never. player_get_status turns it into "playing" for a speaker's
+ * play/pause buttons. Written on the engine thread, read on the "airplay
+ * events" thread, hence atomic (relaxed: a single value, no ordering needed). */
+static _Atomic uint64_t host_audible_ns;
+
+/* Peak above 66 of 32767 (about 0.002 full scale), the same floor the Touch
+ * Bar's play/pause glyph uses, so a silent tap's noise does not count. */
+#define HOST_AUDIBLE_PEAK 66
+
+static uint64_t
+mono_ns(void)
+{
+  struct timespec now;
+
+  clock_gettime(CLOCK_MONOTONIC, &now);
+  return (uint64_t)now.tv_sec * 1000000000ULL + (uint64_t)now.tv_nsec;
+}
+
+/* Cheap on the hot path: stops at the first loud sample. Only 16-bit PCM is
+ * scanned; the host writes nothing else. */
+static void
+host_audible_note(const struct output_buffer *buffer)
+{
+  int i;
+
+  for (i = 0; buffer->data[i].buffer; i++)
+    {
+      const struct output_data *d = &buffer->data[i];
+      const int16_t *s = (const int16_t *)d->buffer;
+      size_t n = d->bufsize / sizeof(int16_t);
+      size_t j;
+
+      if (d->quality.bits_per_sample != 16)
+        continue;
+
+      for (j = 0; j < n; j++)
+        {
+          if (s[j] > HOST_AUDIBLE_PEAK || s[j] < -HOST_AUDIBLE_PEAK)
+            {
+              atomic_store_explicit(&host_audible_ns, mono_ns(), memory_order_relaxed);
+              return;
+            }
+        }
+    }
+}
+
+uint64_t
+outputs_host_audible_ns(void)
+{
+  return atomic_load_explicit(&host_audible_ns, memory_order_relaxed);
+}
+
+void
+outputs_host_audible_ns_set_for_test(uint64_t ns)
+{
+  atomic_store_explicit(&host_audible_ns, ns, memory_order_relaxed);
+}
+
 /* Broadcast the buffer to BOTH backends (raop-seam-brief §6.3, contract-critical
  * R1). Each backend's write iterates its OWN static master-session list and
  * self-filters by quality/stream_id, so the same obuf fed to both is correct —
@@ -685,6 +745,7 @@ void
 outputs_write(struct output_buffer *buffer)
 {
   idle_fill_note_host_write(buffer);
+  host_audible_note(buffer);
 
   if (output_raop.write)
     output_raop.write(buffer);
@@ -1114,8 +1175,14 @@ outputs_dispatcher_deinit(void)
 const char *
 outputs_name(enum output_types type)
 {
-  (void)type;
-  return "AirPlay 2"; // neutral rename happens at the Swift/product layer
+  // The owning backend's own name, as upstream outputs_name does; AirPlay 1
+  // speakers used to be logged as "AirPlay 2".
+  switch (type)
+    {
+      case OUTPUT_TYPE_AIRPLAY: return output_airplay.name;
+      case OUTPUT_TYPE_RAOP:    return output_raop.name;
+      default:                  return "Unknown";
+    }
 }
 
 int

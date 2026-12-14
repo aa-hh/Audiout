@@ -1550,7 +1550,7 @@ session_cipher_setup(struct airplay_session *session, const uint8_t *key, size_t
   session->shared_secret_len = key_len;
   memcpy(session->shared_secret, key, key_len);
 
-  control_cipher_ctx = pair_cipher_new(session->pair_type, 0, key, key_len);
+  control_cipher_ctx = pair_cipher_new(session->pair_type, PAIR_CHANNEL_CONTROL, key, key_len, NULL);
   if (!control_cipher_ctx)
     {
       DPRINTF(E_LOG, L_AIRPLAY, "Could not create control ciphering context\n");
@@ -3338,16 +3338,19 @@ handle_timingpeerinfo(uint32_t *slave_id, plist_t response, const char *local_v4
   union net_sockaddr naddr;
   char peer_straddress[128];
   char ifname[32];
+  char *response_str;
   int ret;
   int i;
 
+  // [AirPlayEngine vendored change 2026-11-17] Upstream OwnTone 41e34975:
+  // every failure logs the SETUP response (error label below).
   item = plist_dict_get_item(response, "timingPeerInfo");
   if (!item)
-    return -1;
+    goto error;
 
   peer_addresses = plist_dict_get_item(item, "Addresses");
   if (!peer_addresses)
-    return -1;
+    goto error;
 
   // Walk through addresses to get one from the right family
   for (i = 0; (peer_address = plist_array_get_item(peer_addresses, i)); i++)
@@ -3377,6 +3380,10 @@ handle_timingpeerinfo(uint32_t *slave_id, plist_t response, const char *local_v4
 	return 0;
     }
 
+ error:
+  response_str = wplist_to_xml(response);
+  DPRINTF(E_LOG, L_AIRPLAY, "Error reading speaker's timing peer info (%s, %s):\n%s\n", local_v4_address, local_v6_address, response_str);
+  free(response_str);
   return -1;
 }
 
@@ -3447,10 +3454,7 @@ response_handler_setup_session(struct evrtsp_request *req, struct airplay_sessio
 
       ret = handle_timingpeerinfo(&session->ptpd_slave_id, response, session->local_v4_address, session->local_v6_address);
       if (ret < 0)
-	{
-	  DPRINTF(E_WARN, L_AIRPLAY, "Could not add speaker '%s' as PTP peer\n", session->devname);
-	  goto error;
-	}
+	goto error; // [AirPlayEngine vendored change 2026-11-17] OwnTone 41e34975: handle_timingpeerinfo logs
     }
 
   plist_free(response);
@@ -4035,7 +4039,13 @@ sequence_continue(struct airplay_seq_ctx *seq_ctx)
 
   ret = evrtsp_make_request(session->ctrl, req, cur_request->rtsp_type, uri);
   if (ret < 0)
-    goto error;
+    {
+      // [AirPlayEngine vendored change 2026-11-17] Upstream OwnTone 2ab820fb:
+      // req is now queued on session->ctrl and will be freed with it; freeing
+      // it here too made libevent abort when a connect failed at once (ENETDOWN).
+      req = NULL;
+      goto error;
+    }
 
   evrtsp_connection_set_closecb(session->ctrl, NULL, NULL);
 

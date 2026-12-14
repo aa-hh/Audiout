@@ -260,6 +260,9 @@ srp_user_new(enum hash_alg alg, SRP_NGType ng_type, const char *username,
   if (!usr)
     return NULL;
 
+  // [AirPlayEngine vendored change 2026-11-17] Re-applied after the pair_ap 1.2
+  // update (first landed 2026-07-24, VENDORED-DIFFS Entry 8): upstream's error
+  // path still never frees usr->ng. free_ng() is NULL-safe.
   free_ng(usr->ng);
   bnum_free(usr->a);
   bnum_free(usr->A);
@@ -594,7 +597,7 @@ encrypt_ctr(unsigned char *ciphertext, int ciphertext_len,
 /* -------------------------- IMPLEMENTATION -------------------------------- */
 
 static int
-client_setup_new(struct pair_setup_context *handle, const char *pin, pair_cb add_cb, void *cb_arg, const char *device_id)
+client_setup_new(struct pair_setup_context *handle, const char *pin, __attribute__((unused)) pair_cb add_cb, __attribute__((unused)) void *cb_arg, __attribute__((unused)) const char *device_id)
 {
   struct pair_client_setup_context *sctx = &handle->sctx.client;
 
@@ -854,7 +857,7 @@ client_setup_result(struct pair_setup_context *handle)
 {
   struct pair_client_setup_context *sctx = &handle->sctx.client;
   char *ptr;
-  int i;
+  unsigned int i;
 
   // Last 32 bytes of the private key is the public key, so we don't need to
   // explicitly export that
@@ -868,13 +871,13 @@ client_setup_result(struct pair_setup_context *handle)
 
 
 static int
-client_verify_new(struct pair_verify_context *handle, const char *client_setup_keys, pair_cb cb, void *cb_arg, const char *device_id)
+client_verify_new(struct pair_verify_context *handle, const char *client_setup_keys, __attribute__((unused)) pair_cb cb, __attribute__((unused)) void *cb_arg, const char *device_id)
 {
   struct pair_client_verify_context *vctx = &handle->vctx.client;
   char hex[] = { 0, 0, 0 };
   size_t hexkey_len;
   const char *ptr;
-  int i;
+  unsigned int i;
 
   if (!is_initialized())
     return -1;
@@ -1025,7 +1028,7 @@ client_verify_response1(struct pair_verify_context *handle, const uint8_t *data,
 }
 
 static int
-client_verify_response2(struct pair_verify_context *handle, const uint8_t *data, size_t data_len)
+client_verify_response2(struct pair_verify_context *handle, __attribute__((unused)) const uint8_t *data, __attribute__((unused)) size_t data_len)
 {
   struct pair_client_verify_context *vctx = &handle->vctx.client;
   // TODO actually check response

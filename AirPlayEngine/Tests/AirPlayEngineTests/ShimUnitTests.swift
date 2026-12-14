@@ -170,6 +170,17 @@ extension SerializedEngineState {
         #expect(cfg_getbool(general, "ipv6") != 0, "conffile_set_ipv6(true) must enable it")
     }
 
+    // MARK: - outputs_name follows the backend
+    //
+    // The vendored senders log each speaker under outputs_name(device->type).
+    // Turns red if outputs_name stops returning the owning backend's own
+    // name, so AirPlay 1 speakers get logged as "AirPlay 2" again.
+    @Test func outputsNameFollowsTheOwningBackend() {
+        #expect(String(cString: outputs_name(OUTPUT_TYPE_AIRPLAY)) == "AirPlay 2")
+        #expect(String(cString: outputs_name(OUTPUT_TYPE_RAOP)) == "AirPlay 1")
+        #expect(String(cString: outputs_name(OUTPUT_TYPE_DUMMY)) == "Unknown")
+    }
+
     // MARK: - conffile unknown-key loud miss (first-light hardening #5c)
     //
     // An unserved config key must no longer masquerade as a 0/NULL default: the

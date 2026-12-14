@@ -30,6 +30,11 @@ enum RemoteSurveyFixture {
         ["id": "q5", "type": "open", "question": "Want occasional updates? Leave your email.", "optional": true],
     ]
 
+    /// `{"audiout": settings}` as the JSON text PostHog keeps in `appearance.widgetLabel`.
+    static func widgetLabel(_ settings: [String: Any]) -> String {
+        String(decoding: try! JSONSerialization.data(withJSONObject: ["audiout": settings]), as: UTF8.self)
+    }
+
     static func json(id: String = id, rules: [String: Any] = rules, questions: [[String: Any]] = questions,
                      emailQuestions: [Int] = [4], iteration: Int? = nil) -> [String: Any] {
         [
@@ -41,12 +46,12 @@ enum RemoteSurveyFixture {
             "appearance": [
                 "thankYouMessageHeader": "Thanks.",
                 "thankYouMessageDescription": "That helps decide what we build next.",
-                "audiout": [
+                "widgetLabel": widgetLabel([
                     "v": 1,
                     "invite": "How is Audiout working for you? Five quick questions.",
                     "rules": rules,
                     "email_questions": emailQuestions,
-                ] as [String: Any],
+                ]),
             ] as [String: Any],
             "questions": questions,
         ]
@@ -81,19 +86,25 @@ enum RemoteSurveyFixture {
                                     lastActivityAt: nil, lastActivityKey: nil)
     }
 
-    /// Red if `parseAll` stops requiring `appearance.audiout` or stops skipping
-    /// `ExpiredTrialSurvey.surveyID`: the phone's survey or the expired-trial
-    /// survey would be offered by the new invite.
+    /// Red if `parseAll` stops requiring readable `{"audiout": …}` JSON text in
+    /// `appearance.widgetLabel`, reads an `appearance.audiout` object again, or
+    /// stops skipping `ExpiredTrialSurvey.surveyID`: a survey not set up for
+    /// the Mac would be offered by the new invite.
     @Test func parseKeepsOnlyMacSurveys() {
         var phone = RemoteSurveyFixture.json(id: "01a150ee-0000-0000-0000-000000000000")
         phone["appearance"] = NSNull()
         let expired = RemoteSurveyFixture.json(id: ExpiredTrialSurvey.surveyID)
-        let data = RemoteSurveyFixture.payload([phone, RemoteSurveyFixture.json(), expired])
+        var asObject = RemoteSurveyFixture.json(id: "01a150ee-0000-0000-0000-000000000002")
+        asObject["appearance"] = ["audiout": ["v": 1, "invite": "Hi"] as [String: Any]]
+        var unparseable = RemoteSurveyFixture.json(id: "01a150ee-0000-0000-0000-000000000003")
+        unparseable["appearance"] = ["widgetLabel": "{\"audiout\": {\"v\": 1,"]
+        let data = RemoteSurveyFixture.payload([phone, RemoteSurveyFixture.json(), expired, asObject, unparseable])
         #expect(RemoteSurvey.parseAll(data, now: Self.now).map(\.id) == [RemoteSurveyFixture.id])
     }
 
-    /// Red if any one fail-closed check in `parseAll` is dropped: a survey the
-    /// card cannot draw, or whose rules it cannot check, would be offered.
+    /// Red if any one fail-closed check in `parseAll` is dropped, including the
+    /// `min_failures` bounds (count at least 1, days 1 to 90): a survey the card
+    /// cannot draw, or whose rules it cannot check, would be offered.
     @Test func parseRejectsWhatItCannotDraw() {
         var unknownRule = RemoteSurveyFixture.rules
         unknownRule["country"] = "DE"
@@ -104,7 +115,14 @@ enum RemoteSurveyFixture {
                          "hasOpenChoice": true]
         var backward = RemoteSurveyFixture.questions
         backward[1]["branching"] = ["type": "specific_question", "index": 0]
-        let cases = [
+        let failures: [[String: Any]] = [["count": 0, "days": 30], ["count": 1, "days": 0],
+                                         ["count": 1, "days": 91], ["count": 1, "days": 30.5]]
+        let badFailureRules = failures.map { failure -> [String: Any] in
+            var rules = RemoteSurveyFixture.rules
+            rules["min_failures"] = failure
+            return rules
+        }
+        let cases = badFailureRules.map { RemoteSurveyFixture.json(rules: $0) } + [
             RemoteSurveyFixture.json(rules: unknownRule),
             RemoteSurveyFixture.json(questions: scale7),
             RemoteSurveyFixture.json(questions: openChoice),
@@ -146,11 +164,16 @@ enum RemoteSurveyFixture {
     }
 
     /// Red if the sample stops hashing install and survey ids together
-    /// deterministically, or the percent comparison is off.
+    /// deterministically (two separate parses and contexts disagree, or a fixed
+    /// install lands outside its precomputed bucket), or the percent
+    /// comparison is off.
     @Test func sampleBucketIsStableAndSplits() {
         let survey = RemoteSurveyFixture.nps
-        let one = Self.passing(installID: "install-fixed")
-        #expect(survey.isEligible(one) == survey.isEligible(one))
+        let reparsed = RemoteSurvey.parseAll(RemoteSurveyFixture.payload([RemoteSurveyFixture.json()]), now: Self.now)[0]
+        // FNV-1a of "install-fixed:<fixture id>" modulo 100, computed outside Swift: 85, outside a 50 % sample.
+        #expect(RemoteSurvey.fnv1a("install-fixed:\(survey.id)") % 100 == 85)
+        #expect(!survey.isEligible(Self.passing(installID: "install-fixed")))
+        #expect(!reparsed.isEligible(Self.passing(installID: "install-fixed")))
         let eligible = (0..<1000).filter { survey.isEligible(Self.passing(installID: "id-\($0)")) }.count
         #expect((400...600).contains(eligible))
     }
@@ -309,8 +332,9 @@ enum RemoteSurveyFixture {
         #expect(yielding.invite == Self.unruled)
     }
 
-    /// Red if a failed fetch leaves the in-flight flag set, or the fetcher
-    /// refetches inside 24 hours of a success or never after.
+    /// Red if a failed fetch leaves the in-flight flag set, the fetcher retries
+    /// inside an hour of a failure or not at the hour, or refetches inside 24
+    /// hours of a success or never after.
     @Test func fetcherRefetchesAfterADay() {
         let settings = AppSettings(defaults: isolation.makeDefaults())
         var clock = Self.now
@@ -320,6 +344,11 @@ enum RemoteSurveyFixture {
             completion(count == 1 ? nil : [Self.unruled])
         }
         fetcher.refresh(analyticsAvailable: true)
+        #expect(count == 1)
+        clock += 59 * 60
+        fetcher.refresh(analyticsAvailable: true)
+        #expect(count == 1)
+        clock += 60
         fetcher.refresh(analyticsAvailable: true)
         #expect(count == 2)
         clock += 23 * 3600

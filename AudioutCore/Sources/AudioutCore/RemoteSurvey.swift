@@ -3,8 +3,10 @@
 
 import Foundation
 
-/// A survey set up in PostHog as an "api" survey whose `appearance.audiout`
-/// object (version 1) says who on a Mac is asked. The app fetches every survey,
+/// A survey set up in PostHog as an "api" survey whose `appearance.widgetLabel`
+/// holds `{"audiout": …}` as JSON text (version 1) saying who on a Mac is
+/// asked. PostHog's survey tools drop unknown keys, and an "api" survey never
+/// draws its widget label, so the settings ride in that string. The app fetches every survey,
 /// decides eligibility locally (PostHog feature flags are never fetched), and
 /// builds the `survey shown` / `survey sent` / `survey dismissed` properties in
 /// the shapes posthog-ios sends. An email answer goes only to the licence
@@ -100,9 +102,13 @@ public struct RemoteSurvey: Equatable, Sendable {
     private static let ruleKeys: Set<String> = ["min_days_since_install", "min_streaming_days", "licence",
                                                 "min_failures", "min_app_version", "sample_percent"]
 
+    /// How many days of failure buckets `recordFailure` keeps, and so the
+    /// longest `min_failures.days` a survey may ask for.
+    static let maxFailureDays = 90
+
     /// Every usable Mac survey in a `GET /api/surveys/` body, oldest start
     /// first. A survey is usable when it is an "api" survey with
-    /// `appearance.audiout.v == 1`, is not the expired-trial survey, has
+    /// `{"audiout": {"v": 1, …}}` as JSON text in `appearance.widgetLabel`, is not the expired-trial survey, has
     /// started and not ended, and holds nothing this app cannot draw or check.
     public static func parseAll(_ data: Data, now: Date) -> [RemoteSurvey] {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -115,7 +121,7 @@ public struct RemoteSurvey: Equatable, Sendable {
         guard survey["type"] as? String == "api",
               let id = survey["id"] as? String, id != ExpiredTrialSurvey.surveyID,
               let appearance = survey["appearance"] as? [String: Any],
-              let audiout = appearance["audiout"] as? [String: Any],
+              let audiout = audioutSettings(in: appearance),
               audiout["v"] as? Int == 1,
               let start = (survey["start_date"] as? String).flatMap(date(from:)), start <= now
         else { return nil }
@@ -170,6 +176,15 @@ public struct RemoteSurvey: Equatable, Sendable {
                             waitDays: waitDays)
     }
 
+    /// The `audiout` object in `appearance.widgetLabel`'s JSON text; `nil` when
+    /// the label is missing, not a string, not JSON, or has no `audiout` object.
+    private static func audioutSettings(in appearance: [String: Any]) -> [String: Any]? {
+        guard let text = appearance["widgetLabel"] as? String,
+              let object = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]
+        else { return nil }
+        return object["audiout"] as? [String: Any]
+    }
+
     /// `nil` for anything unknown or mistyped; an absent `rules` is no rules.
     private static func parseRules(_ value: Any?) -> Rules? {
         var rules = Rules()
@@ -190,7 +205,8 @@ public struct RemoteSurvey: Equatable, Sendable {
                 rules.licence = licences
             case "min_failures":
                 guard let inner = value as? [String: Any], Set(inner.keys) == ["count", "days"],
-                      let count = inner["count"] as? Int, let days = inner["days"] as? Int else { return nil }
+                      let count = inner["count"] as? Int, count >= 1,
+                      let days = inner["days"] as? Int, (1...maxFailureDays).contains(days) else { return nil }
                 rules.minFailures = .init(count: count, days: days)
             case "min_app_version":
                 guard let version = value as? String else { return nil }
@@ -529,7 +545,7 @@ public struct RemoteSurvey: Equatable, Sendable {
     public static func recordFailure(settings: AppSettings, now: Date = Date(), calendar: Calendar = .current) {
         var days = settings.surveyFailureDays
         days[DailyActiveLatch.day(of: now, calendar: calendar), default: 0] += 1
-        if let cutoff = calendar.date(byAdding: .day, value: -90, to: now) {
+        if let cutoff = calendar.date(byAdding: .day, value: -maxFailureDays, to: now) {
             let oldest = DailyActiveLatch.day(of: cutoff, calendar: calendar)
             days = days.filter { $0.key >= oldest }
         }
@@ -559,8 +575,9 @@ public struct RemoteSurvey: Equatable, Sendable {
 }
 
 extension RemoteSurvey {
-    /// Fetches the survey list once per launch and at most once a day after,
-    /// and picks the invite. Main thread only.
+    /// Fetches the survey list once per launch, then again 24 hours after a
+    /// successful fetch or 1 hour after a failed one, and picks the invite.
+    /// Main thread only.
     public final class Fetcher {
         /// The network call. The caller must deliver `completion` on the main thread.
         public typealias Fetch = (_ completion: @escaping ([RemoteSurvey]?) -> Void) -> Void
@@ -573,6 +590,13 @@ extension RemoteSurvey {
         public private(set) var surveys: [RemoteSurvey] = []
         private var inFlight = false
         private var lastSuccess: Date?
+        private var lastFailure: Date?
+
+        /// Wait after a successful fetch before the next one.
+        static let successWait: TimeInterval = 86_400
+        /// Wait after a failed fetch before the next one; `refresh` runs on
+        /// every backend event, so without it a failure retries at once.
+        static let failureWait: TimeInterval = 3_600
 
         public init(settings: AppSettings, appVersion: String?, now: @escaping () -> Date = Date.init,
                     fetch: @escaping Fetch) {
@@ -582,18 +606,23 @@ extension RemoteSurvey {
             self.fetch = fetch
         }
 
-        /// Fetch with consent, unless a fetch is running or one succeeded in
-        /// the last 24 hours.
+        /// Fetch with consent, unless a fetch is running, one succeeded in the
+        /// last 24 hours, or one failed in the last hour.
         public func refresh(analyticsAvailable: Bool) {
             guard analyticsAvailable, settings.telemetryEnabled, !inFlight else { return }
-            if let lastSuccess, now().timeIntervalSince(lastSuccess) < 86_400 { return }
+            if let lastSuccess, now().timeIntervalSince(lastSuccess) < Self.successWait { return }
+            if let lastFailure, now().timeIntervalSince(lastFailure) < Self.failureWait { return }
             inFlight = true
             fetch { [weak self] surveys in
                 guard let self else { return }
                 self.inFlight = false
-                guard let surveys else { return }
+                guard let surveys else {
+                    self.lastFailure = self.now()
+                    return
+                }
                 self.surveys = surveys
                 self.lastSuccess = self.now()
+                self.lastFailure = nil
             }
         }
 

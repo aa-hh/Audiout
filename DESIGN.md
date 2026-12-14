@@ -644,15 +644,18 @@ key the server refused); Enter licence… and Change… stay stock. The sidebar
 glyph and the Licence header glyph take `ring` in the states marked below and
 `labelCool` otherwise.
 
-Eight Settings explanations use stock help buttons immediately beside their
-row or page title: Touch Bar controls, anonymous usage statistics, iPhone
-control, connection volume, wake restore, Bluetooth pauses, Audio buffer and
-Licence. Hover shows a native tooltip; keyboard activation or a click opens
-a transient text popover. The same copy is exposed to VoiceOver. Changing a
-setting updates its help text and any open popover. Licence check-in help
-appears beside Licence only while a server and saved key exist. Launch at
-login, reconnect, Theme, Accent, the Remote invitation and Apps that stay on
-this Mac have plain titles without explanatory subtitles.
+Nine Settings explanations use stock help buttons immediately beside their
+row or page title: Menu bar icon, Touch Bar controls, anonymous usage
+statistics, iPhone control, connection volume, wake restore, Bluetooth
+pauses, Audio buffer and Licence. Hover shows a native tooltip; keyboard
+activation or a click opens a transient text popover. The same copy is
+exposed to VoiceOver. Changing a setting updates its help text and any open
+popover. Licence check-in help appears beside Licence only while a server and
+saved key exist. Launch at login, reconnect, Theme, Accent, the Remote
+invitation and Apps that stay on this Mac have plain titles without
+explanatory subtitles. General's Menu bar icon row (a stock pop-up: Audiout,
+Speaker) sits directly after reconnect; its help reads "Hold ⌘ and drag the
+icon to move it. The Speaker style is narrower."
 The empty Apps that stay on this Mac card fits one 44 pt Add app row plus
 6 pt card padding above and below. Removing the last app returns it to that
 height.
@@ -1790,6 +1793,88 @@ See the Permission-Hue Fence under Colors. The whole row is the press
 target; locked and auto-passed rows refuse silently rather than looking
 pressable.
 
+### Menu Bar Icon (status item, Mac-only)
+`StatusItemIcon` (`AudioutSharedUI`) draws the status button's image and
+`MenuBarStatus` decides what it shows. Two styles, picked in Settings ›
+General: **Audiout** (the default) is drawn in code; **Speaker** is the stock
+SF Symbol for the state (`speaker.wave.3` idle or connecting,
+`speaker.wave.3.fill` streaming, `speaker.badge.exclamationmark` for a failure
+or a password) with `variableValue` at the percent, or 0 while muted. Both are
+template images, so the menu bar recolours them; the drawing uses only black
+at some alpha, or clear.
+
+The Audiout icon is `NSImage(size:flipped:drawingHandler:)` on a 22 × 18 pt
+canvas, y down, the same coordinates at every scale; the code writes them in
+tenths of a point and scales once. The source of truth is the Figma page "Menu
+bar icon · hi-fi rings (R2)" (file `DAxiZV07fpXBlTO8GKXRlb`, node 157:2). On
+the left is a hi-fi speaker, a redraw of Apple's `hifispeaker` symbol: a
+cabinet x 0.5-10.8, y 2-16, corner 2.5. As an outline its wall is 1.3 pt, the
+tweeter a 0.85 pt ring of outer radius 1.55 at (5.65, 5.85) and the woofer a
+1.6 pt ring of outer radius 2.675 at (5.65, 11.025). Solid, the cabinet is
+filled with two clear rings cut out: the tweeter's between radii 0.725 and
+1.575 at (5.65, 5.625), the woofer's between 1.1 and 2.775 at (5.65, 11.2).
+To its right stand three upright rings, each stroked inside its ellipse: x
+11.2-14.7, y 5.7-12.7, 1.3 pt; x 13.45-18.45, y 3.45-14.45, 1.4 pt; x
+16.35-21.55, y 1.2-16.7, 1.5 pt. Each ring is solid on the speaker's side and
+fades left to right: alpha 1 to 0.34 of its width, then 0.83 at 0.49, 0.46 at
+0.65, 0.37 at 0.81 and 0.40 at the far edge (the inner and outer ring); the
+middle ring reaches 0.36 at 0.79 and clear from 0.87. Figma paints that fade
+in greys; a template keeps only alpha, so each grey g at opacity a became
+alpha a × (1 − g). Rings that share an alpha share one layer, so where two
+cross the later covers the earlier instead of the alphas adding up; brighter
+rings go down first.
+
+Rings light from the inside out with the Main Out percent
+(`GroupController.mainOutMasterVolume`) while anything plays, fading between
+steps (see Motion): none at 0, the inner ring for 1-32, two for 33-65, all three from
+66. A lit ring is drawn at full strength; an unlit ring at alpha 0.30, the
+value macOS's own `speaker.wave.3` uses, or 0.55 with Increase Contrast. When
+idle every ring is unlit whatever the percent.
+
+| Look | When | Drawn |
+|---|---|---|
+| Rings | Idle, connecting or streaming, not muted | The speaker solid while streaming, an outline otherwise. While connecting the rings pulse (see Motion) whatever the percent |
+| Muted speaker | Idle, connecting or streaming, muted | As macOS's own mute icon does, the look changes outright: no rings, and the speaker (solid while streaming, an outline otherwise) moved 5.35 pt right to the middle of the icon, with a 4 pt clear band, round caps, cut from it along the line (6.55, 1) to (15.45, 17) and a slash on that line, 1.5 pt, round caps, alpha 1 |
+| "!" in the woofer | Failure or password, others streaming, muted or not | The solid speaker with the whole woofer, radius 2.775, cut out, and in it a bar x 5.2-6.1, y 9-11.6, corner 0.45, and a dot radius 0.475 at (5.65, 12.55). The rings still show the volume |
+| "!" alone | Failure or password, nothing streaming, muted or not | The outline speaker, no rings, and a bar x 14.3-16.3, y 3.5-10.5, corner 1, with a dot radius 1.1 at (15.3, 13.1) |
+
+The first rule that matches picks the state: a failed Main Out member, then a
+Main Out member waiting for a password, then streaming (any connected device
+or any live per-app route), then a Main Out member connecting or
+reconnecting, then idle. Main Out membership decides the failure, password
+and connecting looks, never `Device.isSelected`, which the backend clears in
+the same update that fails a speaker. Mute is not a state: the muted speaker
+shows whether or not anything streams; the tooltip and VoiceOver still say
+which. With a failure or password look the "!" wins and no slash is drawn,
+though the rings dim. Mute differs from 0 % by having no rings and a slash.
+
+The button's accessibility label is "Audiout". Its VoiceOver value and
+tooltip say the same facts in words: "60%" and "Audiout: 60%, not streaming"
+while idle; "60%, streaming" and "Audiout: 60%, streaming to Den and Kitchen"
+(the Main Out members playing), or "Audiout: Music to Kitchen" when only
+per-app routes play; "60%, connecting" and "Audiout: connecting to Kitchen";
+"speaker connection failed" and "Audiout: Kitchen failed", adding ", streaming"
+and ". Den is streaming" when others play; "Kitchen needs a password" for a
+password, the same way. Muted replaces the level with "muted" (VoiceOver) or
+"muted (60%)" (tooltip). Names sort the way Finder sorts and join the English
+way ("Den, Kitchen, and Office").
+
+While the panel is open and unpinned, macOS draws its own darkened cell
+behind the template image; nothing in Audiout draws a background. On macOS
+14.4 to 26 the button calls `highlight(true)` while the panel is open and
+unpinned, and `highlight(false)` when it closes or is pinned. On macOS 27,
+`button.highlight(_:)` was observed to clear right after the click
+(2026-12-13), so macOS 27 uses the status item's expanded-interface session:
+`StatusItemController` is the item's `expandedInterfaceDelegate`, a primary
+click arrives as a new session instead of the button action, and the session
+stays open only when that click opens the panel unpinned. Closing or pinning
+the panel cancels the session; a session macOS ends itself closes a panel
+still open and unpinned. A secondary click cancels its session and shows the
+menu. On macOS 27 a panel opened any other way leaves the cell plain. The
+macOS 27 code compiles only with Swift 6.4 or later; a build made with Xcode
+26 uses `highlight(_:)` on every macOS. `AUDIOUT_STATUS_LABEL`, when set, adds
+a text tag after the icon for side-by-side dev builds.
+
 ### Volume HUD (`VolumeHUDPanel`, Mac-only)
 Shown when Audiout takes a volume key the system HUD can't answer. 290 × 62 pt,
 corner radius 20: system glass on macOS 26+, `.hudWindow` blur on 14–15. Top
@@ -1838,6 +1923,35 @@ Under Reduce Motion nothing travels: every fold lands at its end state in
 the caller's own turn, the connecting ring stays dashed and still, the meter
 snaps, the row flash does not play, the Equalizer heading only cross-fades,
 and the Overview shows no loading placeholders.
+
+The menu bar icon moves only while connecting, in the Audiout style and
+unmuted: its rings pulse outward. Each ring's alpha is the unlit alpha plus
+the rest of the way to 1 times a raised-cosine bump 1.2 s wide; the inner
+ring peaks at 0 s, the middle at 0.6 s and the outer at 1.2 s, in a 1.8 s
+loop (`MenuBarStatus.connectingPulse`), so the three bumps always add up to
+1. `StatusItemController` ticks it on the status button's display link,
+capped at 30 frames a second, and stops the link the moment the state, style,
+mute or Reduce Motion rules it out. Under Reduce Motion the icon holds the
+first frame: inner ring lit, the others unlit.
+
+Every other change of look fades instead of snapping (`MenuBarStatus.IconBlend`,
+ticked by its own display link at up to 60 frames a second, only while a fade
+runs). A ring lights over 0.18 s and dims over 0.12 s, each easing out with no
+overshoot; when several change at once they go 0.06 s apart, outward when
+lighting and inward when dimming, like sound leaving the speaker and dying
+back into it. When playback starts the speaker fills from the bottom over
+0.24 s (draining over 0.16 s when it stops) and the rings wait its first
+0.12 s, so the whole start takes 0.42 s at most. Muting slides the rings 6 pt
+right as they fade while the speaker travels to the middle, over 0.2 s eased
+in and out; from 0.12 s the slash draws itself from its top end over 0.15 s.
+Unmuting reverses it: the slash withdraws over 0.1 s, then the speaker slides
+back left as the rings slide in, already lit at the volume. A change that arrives
+mid-fade starts from what is showing, and a part already part-way carries on
+at once. Entering connecting eases the pulse in over its first 0.3 s from
+whatever the rings showed, and leaving it starts from the frame it was
+showing. The "!" looks snap. Under Reduce Motion the rings still fade but all
+together, the pulse shows at once, and the speaker's fill and the whole mute
+change, which move, switch at once.
 
 Instrument timings live beside the instrument in `PopoverColumnGrid`, one
 per job, and are not shared:

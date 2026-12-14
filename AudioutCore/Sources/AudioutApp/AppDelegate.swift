@@ -420,8 +420,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
     private var primingSpeakerBluetooth = false
 
     /// The app's device model, kept as a pure function of backend events. Keyed
-    /// by `Device.id`. T-U2 reads this to build rows; for now it just backs the
-    /// placeholder master-volume value the status symbol tracks.
+    /// by `Device.id`. T-U2 reads this to build rows; it also feeds the menu bar
+    /// icon, which `updateStatusItem()` refreshes.
     private var devicesByID: [String: Device] = [:] {
         // The Touch Bar play button pulses while any speaker is still starting
         // (a Cast receiver loading). The bar drops repeats of the same value.
@@ -839,7 +839,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
             guard let self else { return }
             self.updateSpeakerLibrary()
             self.popoverController.refreshMainOutMaster()
-            self.statusItemController.updateMasterVolume(self.popoverController.statusMasterVolume)
+            self.updateStatusItem()
             self.repaintStructuralStateIfChanged()
             self.companionCoordinator.scheduleBroadcast()
         }
@@ -887,19 +887,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
         // is the only thing the user should be in until it's done, and this is
         // how they get the window back after clicking away (e.g. to grant a
         // permission in System Settings).
-        statusItemController = StatusItemController()
+        statusItemController = StatusItemController(settings: settings)
         statusItemController.onButtonClicked = { [weak self] _ in
-            guard let self else { return }
+            guard let self else { return false }
             // The surface is built LATER in this same launch pass. No event
             // normally interleaves, but anything that ever spins the runloop
             // mid-`applicationDidFinishLaunching` (a modal, an SDK) would let
             // a click in — and it must drop, never crash the force-unwrap.
-            guard let surface = self.surface else { return }
+            guard let surface = self.surface else { return false }
             let action = surface.clickAction(
                 setupIsOpen: self.onboardingWindowController != nil)
             if action == .refrontSetup {
                 self.onboardingWindowController?.present()
-                return
+                return false
             }
             // T6-rev: a menu-bar click is a "the user is engaging with the app
             // right now" event, so it's one of the five triggers that re-checks
@@ -922,7 +922,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
             // underneath it in the same click.
             if SystemAudioCaptureTCC.effectiveStatus() == .undetermined,
                self.presentSetupForUndeterminedIfNeeded() {
-                return
+                return false
             }
             // NOTHING asks about usage statistics on this click. That ask is
             // `SetupStep.usageStats`, the Setup window's last card, and a
@@ -930,7 +930,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
             // they are reaching for the mixer. The Setup flow spends
             // `settings.telemetryAsked` whichever way it is answered, so
             // nothing re-asks anywhere; Settings › General is the way back.
+            // Asked before `perform`: the first open can return before the
+            // window is on screen.
+            let opensUnpinnedPanel = surface.opensUnpinnedPanel(action)
             surface.perform(action, anchorRect: self.statusAnchorRect())
+            return opensUnpinnedPanel
+        }
+        // macOS 27 ended the menu-bar item's session (for example a second
+        // click on the item): close the panel if it is still open and unpinned.
+        // A panel holding a sheet refuses to close (and beeps); the click that
+        // ended the session fronted it instead, so leave it.
+        statusItemController.onPanelSessionEnded = { [weak self] in
+            guard let self, let surface = self.surface else { return }
+            if surface.visibleScreen != nil && !surface.isPinned && !surface.shell.hasAttachedSheet {
+                surface.performClose()
+            }
         }
 
         // Secondary (right/control) click on the menu-bar icon raises a small menu
@@ -989,6 +1003,59 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
     // baked feed. `nil` keeps the bundle's `SUFeedURL`.
     func feedURLString(for updater: SPUUpdater) -> String? {
         settings.licenseServerChoiceAppcastURL?.absoluteString
+    }
+
+    /// Sparkle's handler that installs the downloaded update and relaunches,
+    /// held while an update waits; nil when none is waiting.
+    private var pendingUpdateInstall: (() -> Void)?
+    private var pendingUpdateVersion: String?
+    private var updateReminderTimer: Timer?
+    /// How long "Later" holds off the next ask while the app stays open.
+    private static let updateReminderInterval: TimeInterval = 24 * 60 * 60
+
+    // Sparkle has downloaded an update in the background (`SUAutomaticallyUpdate`)
+    // and will install it when the app quits, whatever this returns. Returning
+    // true takes over the asking: Sparkle's own prompt, which would otherwise
+    // wait a week (`SUScheduledImpatientCheckInterval`), never shows, and no
+    // further update check runs until the next launch. The explicit selector
+    // keeps Sparkle's optional-method lookup from silently missing it.
+    @objc(updater:willInstallUpdateOnQuit:immediateInstallationBlock:)
+    func updater(_ updater: SPUUpdater, willInstallUpdateOnQuit item: SUAppcastItem,
+                 immediateInstallationBlock immediateInstallHandler: @escaping () -> Void) -> Bool {
+        pendingUpdateInstall = immediateInstallHandler
+        pendingUpdateVersion = item.displayVersionString
+        // Asked on the next turn, never inside Sparkle's own callback.
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated { self?.presentUpdateReadyPrompt(reminder: false) }
+        }
+        return true
+    }
+
+    /// "Restart Now" installs and relaunches through Sparkle's handler; "Later"
+    /// leaves the update to install at quit and asks again after
+    /// `updateReminderInterval`. The ask is scheduled after either answer:
+    /// a restart whose quit is cancelled still has the update waiting.
+    @MainActor
+    private func presentUpdateReadyPrompt(reminder: Bool) {
+        updateReminderTimer?.invalidate()
+        updateReminderTimer = nil
+        guard let install = pendingUpdateInstall, !HeadlessRuntime.isActive, !isTerminating else { return }
+        let alert = NSAlert()
+        alert.messageText = pendingUpdateVersion.map { "Audiout \($0) is ready" } ?? "A new version of Audiout is ready"
+        alert.informativeText = "Restart Audiout to start using it. If you choose Later, it installs the next time Audiout quits."
+        alert.addButton(withTitle: "Restart Now")
+        alert.addButton(withTitle: "Later")
+        let wasReminder = reminder ? "true" : "false"
+        Analytics.capture("update:ready_prompt_shown", ["reminder": wasReminder])
+        NSApp.activate(ignoringOtherApps: true)
+        let restart = alert.runModal() == .alertFirstButtonReturn
+        Analytics.capture("update:ready_prompt_answered",
+                          ["choice": restart ? "restart" : "later", "reminder": wasReminder])
+        updateReminderTimer = Timer.scheduledTimer(withTimeInterval: Self.updateReminderInterval,
+                                                   repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.presentUpdateReadyPrompt(reminder: true) }
+        }
+        if restart { install() }
     }
 
     /// Sparkle, the licence state and the analytics identity — after the
@@ -1516,9 +1583,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
         // tells it which screen the user is looking at.
         // The screen published before this one; `nil` means the window was closed.
         var previousScreen: SurfaceScreen?
+        surface.onPinChange = { [weak self] in
+            guard let self else { return }
+            self.statusItemController.setPanelOpen(self.surface.visibleScreen != nil && !self.surface.isPinned)
+        }
         surface.onVisibleScreenChange = { [weak self] screen in
             let openedOntoMixer = previousScreen == nil && screen == .mixer
             previousScreen = screen
+            if let self {
+                self.statusItemController.setPanelOpen(self.surface.visibleScreen != nil && !self.surface.isPinned)
+            }
             self?.mixerWindowController?.setVisibleTab(
                 screen == .groups ? .scenes : screen == .speakers ? .speakers : nil)
             // Settings' panes are built once and cached for the process's
@@ -3206,8 +3280,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
 
     /// Drive the app's device model from the backend's event stream (the ONLY
     /// state channel — OutputBackend.swift). For T-U1 we fold events into
-    /// `devicesByID`, refresh the placeholder master-volume symbol, and log to
-    /// stderr. T-U2 will additionally rebuild the menu here.
+    /// `devicesByID`, refresh the menu bar icon through `updateStatusItem()`,
+    /// and log to stderr. T-U2 will additionally rebuild the menu here.
     private func subscribeToBackendEvents() {
         let stream = backend.makeEventStream()
         eventTask = Task { [weak self] in
@@ -3462,6 +3536,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
         }
     }
 
+    /// Feeds the status icon the current fleet, routes, Main Out membership,
+    /// master and mute.
+    private func updateStatusItem() {
+        statusItemController.update(devices: Array(devicesByID.values),
+                                    liveRoutedAppNames: routedAppNamesByDeviceID,
+                                    isMainOutMember: groupController.isMainOutMember,
+                                    masterVolumePercent: groupController.mainOutMasterVolume,
+                                    isMainOutMuted: groupController.isMainOutMuted)
+    }
+
     private func repaintFromCurrentState() {
         // One snapshot, taken first and handed to everyone — the controller
         // included, so its device reads stop hopping onto the backend's state
@@ -3478,19 +3562,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
         groupController.ensureDefaultSelection()
         updateSpeakerLibrary()
         // Feed the popover (repaints open rows in place, or caches for next
-        // open), then drive the status symbol from the Main Out master.
+        // open), then drive the status icon.
         popoverController.update(devices: devices)
-        // The status glyph is a truthful glance: the arc is the Main Out master,
-        // and the symbol goes accent-coloured while anything is actually leaving
-        // the Mac (Main Out membership OR a live per-app redirect).
-        statusItemController.updateMasterVolume(popoverController.statusMasterVolume)
         // Keep the interceptor's step-from value current. It can't read Main
         // synchronously from a tap callback, so the value has to be pushed, and
         // this repaint already runs on every event that could have moved it.
         volumeKeyInterceptor.setCurrentMainVolume(groupController.mainOutMasterVolume)
-        statusItemController.update(devices: devices,
-                                    liveRoutedAppNames: routedAppNamesByDeviceID,
-                                    isMainOutMuted: groupController.isMainOutMuted)
+        // The status icon is a truthful glance: its rings show the Main Out
+        // master, its speaker is solid while anything is leaving the Mac (Main
+        // Out or a live per-app route) and an outline otherwise, and a mark shows
+        // when a Main Out member has failed or needs a password.
+        updateStatusItem()
         // One "audio reached a speaker today" event per local day. Spent even
         // when consent is off — `capture` buffers or no-ops on its own rules,
         // and a latch that waited for consent would fire a stale day later.

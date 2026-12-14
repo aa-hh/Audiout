@@ -44,6 +44,25 @@ import Testing
         #expect(AppSettings(defaults: defaults).reconnectAtLaunch == true)
     }
 
+    // Changing the menu bar icon style's default (Audiout) turns it red.
+    @Test func menuBarIconDefaultsWhenUnset() {
+        let settings = AppSettings(defaults: defaults)
+        #expect(settings.menuBarIconStyle == .audiout)
+    }
+
+    // Storing the menu bar icon style under a key the getter does not read turns it red.
+    @Test func menuBarIconSettingsRoundTrip() {
+        let settings = AppSettings(defaults: defaults)
+        settings.menuBarIconStyle = .speaker
+        #expect(AppSettings(defaults: defaults).menuBarIconStyle == .speaker)
+    }
+
+    // Trapping on, or keeping, a style name this build does not know turns it red.
+    @Test func menuBarIconStyleFallsBackWhenUnknown() {
+        defaults.set("hologram", forKey: "general.menuBarIconStyle")
+        #expect(AppSettings(defaults: defaults).menuBarIconStyle == .audiout)
+    }
+
     @Test func telemetryOptInRoundTrips() {
         let settings = AppSettings(defaults: defaults)
         #expect(settings.telemetryOptIn == false)

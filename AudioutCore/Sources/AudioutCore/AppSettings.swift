@@ -29,6 +29,13 @@ public enum AccentStyle: String, CaseIterable, Sendable {
     case subtle
 }
 
+/// Settings › General, "Menu bar icon": `.audiout` is the icon drawn in code
+/// (a hi-fi speaker with three rings beside it), `.speaker` the stock SF Symbol.
+public enum MenuBarIconStyle: String, CaseIterable, Sendable {
+    case audiout
+    case speaker
+}
+
 /// What the license server last said about the stored key (`POST /v1/validate`).
 /// The raw values are the server's own strings, so a response maps straight
 /// across. `active`/`revoked` are answers about a real key; `unknown` means the
@@ -196,6 +203,7 @@ public struct AppSettings {
         static let expiredTrialUnansweredLooks = "survey.expiredTrialUnansweredLooks"
         static let telemetryDailyActiveDay = "telemetry.dailyActiveDay"
         static let touchBarControls = "general.touchBarControls"
+        static let menuBarIconStyle = "general.menuBarIconStyle"
         static let mixerMembershipHintDismissed = "mixer.membershipHintDismissed"
         static let scenesSuggestionsHidden = "scenes.suggestionsHidden"
         static let installMoveUnreported = "install.moveUnreported"
@@ -1198,5 +1206,13 @@ public struct AppSettings {
             return defaults.bool(forKey: Keys.touchBarControls)
         }
         nonmutating set { defaults.set(newValue, forKey: Keys.touchBarControls) }
+    }
+
+    /// Which menu bar icon to show (Settings › General, "Menu bar icon").
+    /// Defaults to `.audiout` when unset or unrecognised (a value written by a
+    /// newer build).
+    public var menuBarIconStyle: MenuBarIconStyle {
+        get { defaults.string(forKey: Keys.menuBarIconStyle).flatMap(MenuBarIconStyle.init(rawValue:)) ?? .audiout }
+        nonmutating set { defaults.set(newValue.rawValue, forKey: Keys.menuBarIconStyle) }
     }
 }

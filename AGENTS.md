@@ -427,6 +427,7 @@ This app must feel like a native macOS citizen, not a cross-platform port.
   even then, compose system chrome rather than hand-rolling colors.
 - **SF Symbols for every glyph**, template-rendered so tint and appearance track
   automatically. Don't ship custom assets for something SF Symbols covers.
+  **One sanctioned exception:** the menu-bar icon (`StatusItemIcon`) is drawn in code, because no SF Symbol shows a hi-fi speaker with three rings beside it that light with volume; it stays a template image.
 - **System colors and materials, never hardcoded hex** — so Dark Mode, accent
   color and contrast settings all work for free. **One sanctioned exception:**
   `Tokens` (`AudioutCore/Sources/AudioutSharedUI/Tokens.swift`, sub-namespaces
@@ -464,7 +465,7 @@ This app must feel like a native macOS citizen, not a cross-platform port.
      with a documented contrast rationale.
   4. Warm Signal spec (`docs/warm-signal-v3.md`) governs the sanctioned
      custom pieces; Control Center is no longer the reference.
-  5. SF Symbols, template-rendered, for every glyph.
+  5. SF Symbols, template-rendered, for every glyph (the menu-bar icon is the one drawn exception).
   6. Respect Reduce Motion, Increase Contrast, Reduce Transparency.
   7. No second token module, ever — `Tokens` is the one governed exception.
   8. Any other deviation from system chrome gets a documented "why" in the

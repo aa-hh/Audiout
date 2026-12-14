@@ -183,3 +183,11 @@ completion persists in `AppSettings.hasCompletedSetup`.
 has a Dock icon and a menu bar and shows in ⌘-Tab and Force Quit (owner's
 call). The "No main menu" rule above is stale: `installMainMenu()` builds the
 Audiout, File, Edit and Window menus.
+
+2026-12-13: on macOS 27 the darkened menu bar cell comes from the status
+item's expanded-interface session (`NSStatusItem.expandedInterfaceDelegate`),
+because `button.highlight(_:)` cleared right after the click there. Primary
+clicks arrive through the delegate's `statusItem(_:didBegin:)`, not the button
+action; `StatusItemController.buttonClicked` only handles secondary clicks on
+macOS 27. The code sits inside `#if compiler(>=6.4)`, compiled only by Swift
+6.4 or later, because Xcode 26's SDK lacks the type.

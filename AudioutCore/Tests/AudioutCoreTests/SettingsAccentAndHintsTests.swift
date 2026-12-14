@@ -171,7 +171,7 @@ extension SerializedSharedState {
                                            wakeRestore: wakeRestore)
     }
 
-    // Leaving the help text at the initial volume turns this red.
+    // Leaving the help text at the initial volume turns it red.
     @Test func connectVolumeHintTracksTheSlider() {
         let pane = makeAudioPane()
         pane.test_setConnectVolume(percent: 35)
@@ -185,7 +185,7 @@ extension SerializedSharedState {
                           "the consequence wording must follow the value band")
     }
 
-    // Removing the reconnect warning from Audio buffer help turns this red.
+    // Removing the reconnect warning from Audio buffer help turns it red.
     @Test func bufferHintTracksTheSelection() async {
         let latency = LatencySettingModel(optionsMs: AppSettings.startBufferOptionsMs,
                                           initialMs: 1000,
@@ -221,7 +221,7 @@ extension SerializedSharedState {
 
     // MARK: Audio pane — Advanced disclosure (roadmap 050)
 
-    // Publishing a pane size or leaving the Advanced clip expanded after collapse turns this red.
+    // Publishing a pane size or leaving the Advanced clip expanded after collapse turns it red.
     @Test func advancedDisclosureLaysOutAndShrinksInsideAFixedHost() throws {
         let latency = LatencySettingModel(optionsMs: AppSettings.startBufferOptionsMs,
                                           initialMs: 1000,
@@ -276,7 +276,7 @@ extension SerializedSharedState {
         func setEnabled(_ enabled: Bool) throws { isEnabled = enabled }
     }
 
-    // Dropping reconnect persistence or leaving the switch stale after its action turns this red.
+    // Dropping reconnect persistence or leaving the switch stale after its action turns it red.
     @Test func reconnectAtLaunchTogglePersistsAndSwitchTracks() {
         let pane = GeneralSettingsViewController(loginItem: StubLoginItem(), settings: settings)
         #expect(!pane.test_reconnectAtLaunchIsOn, "defaults off")
@@ -288,6 +288,19 @@ extension SerializedSharedState {
         pane.test_toggleReconnectAtLaunch(false)
         #expect(!AppSettings(defaults: isolatedDefaults).reconnectAtLaunch)
         #expect(!pane.test_reconnectAtLaunchIsOn)
+    }
+
+    // MARK: General pane — menu bar icon
+
+    // Dropping the style write, leaving the pop-up on the old item, or dropping or rewording the row's help text turns it red.
+    @Test func menuBarIconChoicePersistsAndPopupTracks() {
+        let pane = GeneralSettingsViewController(loginItem: StubLoginItem(), settings: settings)
+        #expect(pane.test_menuBarIconTitle == "Audiout")
+        #expect(pane.test_menuBarIconHelpText == "Hold ⌘ and drag the icon to move it. The Speaker style is narrower.")
+
+        pane.test_selectMenuBarIcon(.speaker)
+        #expect(AppSettings(defaults: isolatedDefaults).menuBarIconStyle == .speaker)
+        #expect(pane.test_menuBarIconTitle == "Speaker")
     }
 }
 

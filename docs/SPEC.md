@@ -402,7 +402,7 @@ is **sidebar + mixer** · volume is **horizontal rows**.
 | Element | AppKit API | Documented usage we follow |
 |---|---|---|
 | Status item | `NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)` | Customize only via its `button` property; the button's action runs the four-case click policy above. Provide a user setting to hide it (HIG). |
-| Status icon | `NSImage(systemSymbolName:variableValue:accessibilityDescription:)` | SF Symbol `speaker.wave.3.fill` with `variableValue` = master volume. Template rendering → correct in dark/light menu bar. |
+| Status icon | `NSImage(size:flipped:drawingHandler:)`, template | A hi-fi speaker with three rings beside it, drawn in code. The rings show the Main Out volume and pulse outward while connecting; the speaker is an outline when idle and solid when streaming; a mark shows when a Main Out member has failed or needs a password (`MenuBarStatus`). Template rendering → correct in dark/light menu bar. Settings › General offers the stock symbols as the Speaker style: `speaker.wave.3` idle, `speaker.wave.3.fill` streaming, `speaker.badge.exclamationmark` for a failure or password, with `variableValue` = master volume. |
 | Dropdown | The one surface's **Mixer screen**: an `NSPanel` anchored under the status button (unpinned) hosting the same exact-content-fit custom-view panel (no `NSScrollView`, no scrollbar — REVISED 2026-07-16, see below). Was an `NSPopover` until 2026-08-07 | Control-Center-style. Scenes + devices are stacked custom views; expansion animates; click anywhere on a row toggles it. |
 
 ### Scenes in the menu (decided 2026-07-09)

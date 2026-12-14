@@ -839,7 +839,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
             guard let self else { return }
             self.updateSpeakerLibrary()
             self.popoverController.refreshMainOutMaster()
-            self.statusItemController.updateMasterVolume(self.popoverController.statusMasterVolume)
+            self.updateStatusItem()
             self.repaintStructuralStateIfChanged()
             self.companionCoordinator.scheduleBroadcast()
         }
@@ -887,19 +887,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
         // is the only thing the user should be in until it's done, and this is
         // how they get the window back after clicking away (e.g. to grant a
         // permission in System Settings).
-        statusItemController = StatusItemController()
+        statusItemController = StatusItemController(settings: settings)
         statusItemController.onButtonClicked = { [weak self] _ in
-            guard let self else { return }
+            guard let self else { return false }
             // The surface is built LATER in this same launch pass. No event
             // normally interleaves, but anything that ever spins the runloop
             // mid-`applicationDidFinishLaunching` (a modal, an SDK) would let
             // a click in — and it must drop, never crash the force-unwrap.
-            guard let surface = self.surface else { return }
+            guard let surface = self.surface else { return false }
             let action = surface.clickAction(
                 setupIsOpen: self.onboardingWindowController != nil)
             if action == .refrontSetup {
                 self.onboardingWindowController?.present()
-                return
+                return false
             }
             // T6-rev: a menu-bar click is a "the user is engaging with the app
             // right now" event, so it's one of the five triggers that re-checks
@@ -922,7 +922,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
             // underneath it in the same click.
             if SystemAudioCaptureTCC.effectiveStatus() == .undetermined,
                self.presentSetupForUndeterminedIfNeeded() {
-                return
+                return false
             }
             // NOTHING asks about usage statistics on this click. That ask is
             // `SetupStep.usageStats`, the Setup window's last card, and a
@@ -930,7 +930,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
             // they are reaching for the mixer. The Setup flow spends
             // `settings.telemetryAsked` whichever way it is answered, so
             // nothing re-asks anywhere; Settings › General is the way back.
+            // Asked before `perform`: the first open can return before the
+            // window is on screen.
+            let opensUnpinnedPanel = surface.opensUnpinnedPanel(action)
             surface.perform(action, anchorRect: self.statusAnchorRect())
+            return opensUnpinnedPanel
+        }
+        // macOS 27 ended the menu-bar item's session (for example a second
+        // click on the item): close the panel if it is still open and unpinned.
+        // A panel holding a sheet refuses to close (and beeps); the click that
+        // ended the session fronted it instead, so leave it.
+        statusItemController.onPanelSessionEnded = { [weak self] in
+            guard let self, let surface = self.surface else { return }
+            if surface.visibleScreen != nil && !surface.isPinned && !surface.shell.hasAttachedSheet {
+                surface.performClose()
+            }
         }
 
         // Secondary (right/control) click on the menu-bar icon raises a small menu
@@ -1516,9 +1530,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
         // tells it which screen the user is looking at.
         // The screen published before this one; `nil` means the window was closed.
         var previousScreen: SurfaceScreen?
+        surface.onPinChange = { [weak self] in
+            guard let self else { return }
+            self.statusItemController.setPanelOpen(self.surface.visibleScreen != nil && !self.surface.isPinned)
+        }
         surface.onVisibleScreenChange = { [weak self] screen in
             let openedOntoMixer = previousScreen == nil && screen == .mixer
             previousScreen = screen
+            if let self {
+                self.statusItemController.setPanelOpen(self.surface.visibleScreen != nil && !self.surface.isPinned)
+            }
             self?.mixerWindowController?.setVisibleTab(
                 screen == .groups ? .scenes : screen == .speakers ? .speakers : nil)
             // Settings' panes are built once and cached for the process's
@@ -3464,6 +3485,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
         }
     }
 
+    /// Feeds the status icon the current fleet, routes, Main Out membership,
+    /// master and mute.
+    private func updateStatusItem() {
+        statusItemController.update(devices: Array(devicesByID.values),
+                                    liveRoutedAppNames: routedAppNamesByDeviceID,
+                                    isMainOutMember: groupController.isMainOutMember,
+                                    masterVolumePercent: groupController.mainOutMasterVolume,
+                                    isMainOutMuted: groupController.isMainOutMuted)
+    }
+
     private func repaintFromCurrentState() {
         // One snapshot, taken first and handed to everyone — the controller
         // included, so its device reads stop hopping onto the backend's state
@@ -3480,19 +3511,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
         groupController.ensureDefaultSelection()
         updateSpeakerLibrary()
         // Feed the popover (repaints open rows in place, or caches for next
-        // open), then drive the status symbol from the Main Out master.
+        // open), then drive the status icon.
         popoverController.update(devices: devices)
-        // The status glyph is a truthful glance: the arc is the Main Out master,
-        // and the symbol goes accent-coloured while anything is actually leaving
-        // the Mac (Main Out membership OR a live per-app redirect).
-        statusItemController.updateMasterVolume(popoverController.statusMasterVolume)
         // Keep the interceptor's step-from value current. It can't read Main
         // synchronously from a tap callback, so the value has to be pushed, and
         // this repaint already runs on every event that could have moved it.
         volumeKeyInterceptor.setCurrentMainVolume(groupController.mainOutMasterVolume)
-        statusItemController.update(devices: devices,
-                                    liveRoutedAppNames: routedAppNamesByDeviceID,
-                                    isMainOutMuted: groupController.isMainOutMuted)
+        // The status icon is a truthful glance: its rings show the Main Out
+        // master, its speaker is solid while anything is leaving the Mac (Main
+        // Out or a live per-app route) and an outline otherwise, and a mark shows
+        // when a Main Out member has failed or needs a password.
+        updateStatusItem()
         // One "audio reached a speaker today" event per local day. Spent even
         // when consent is off — `capture` buffers or no-ops on its own rules,
         // and a latch that waited for consent would fire a stale day later.

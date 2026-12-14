@@ -1092,8 +1092,8 @@ public final class PopoverController: NSObject {
         // Not shown: deliberately NO rebuild. Every open goes through
         // `rebuildForOpen()` (see `toggle(relativeTo:)`), which rebuilds the whole
         // panel from the state ingested above — a closed popover never needs a
-        // live view tree, and nothing reads it while closed (`statusMasterVolume`
-        // reads `groupController` directly). Rebuilding here made every backend
+        // live view tree, and nothing reads it while closed (the status icon reads
+        // `GroupController.mainOutMasterVolume` directly). Rebuilding here made every backend
         // event a hidden full rebuild storm under volume-key repeat (audit B8).
         //
         // The ONE exception to hidden-means-idle: the wizard's own window is a
@@ -1811,18 +1811,6 @@ public final class PopoverController: NSObject {
     var test_noteViewIsThankYouCard: Bool { panel.test_noteViewIsThankYouCard }
     /// Test-only: the mounted thank-you card, if any.
     var test_thankYouCard: ThankYouCardView? { panel.test_thankYouCard }
-
-    /// The master volume (0…1) the status symbol should reflect: the Main Out
-    /// master of the current target (SPEC §9b — status icon reflects Main Out).
-    ///
-    /// Master-mute reports 0, which DRAINS the menu-bar arc, so the
-    /// closed-panel glance never lies "80% and broadcasting" while the mix is
-    /// silent (mirrors the row meter-drain rule).
-    public var statusMasterVolume: Double {
-        guard let controller = groupController else { return 0 }
-        guard !controller.isMainOutMuted else { return 0 }
-        return Double(controller.mainOutMasterVolume) / 100.0
-    }
 
     // MARK: Show / hide
 

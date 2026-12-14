@@ -698,6 +698,24 @@ import AppKit
         #expect(!surface.isShown)
     }
 
+    /// Only an unpinned `.show` keeps the menu-bar item darkened (the macOS 27
+    /// expanded-interface session stays open for it alone).
+    // Turns red if `opensUnpinnedPanel` answers true for a pinned surface or for any action other than `.show`.
+    @Test func onlyAnUnpinnedShowOpensTheUnpinnedPanel() {
+        let (surface, _, _, _) = makeSurface()
+        surface.show(anchorRect: nil)
+
+        #expect(surface.opensUnpinnedPanel(.show))
+        let others: [AppSurfaceController.ClickAction] = [.front, .dismiss, .ignore, .refrontSetup]
+        for action in others {
+            #expect(!surface.opensUnpinnedPanel(action), "\(action) never opens the unpinned panel")
+        }
+
+        surface.test_toolbarController.test_tapPin()
+        #expect(surface.isPinned)
+        #expect(!surface.opensUnpinnedPanel(.show), "a pinned surface is an ordinary window")
+    }
+
     /// (b) A panel AppKit counts visible but the user cannot see — left on
     /// another Space after a Space switch (the app deactivates but the panel
     /// does not tuck away), or fully occluded — must be RE-SHOWN by a click,

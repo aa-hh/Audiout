@@ -2844,14 +2844,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
 
     /// The menu-bar item's frame once macOS has placed it in a menu bar.
     /// Right after launch the item's window exists but sits at the screen's
-    /// bottom-left corner. A place at or above a screen's top edge counts,
-    /// so an auto-hidden menu bar still does.
+    /// bottom-left corner; `MenuBarStatus.isItemPlaced` holds the rule.
     @MainActor
     private func placedStatusAnchorRect() -> NSRect? {
         guard let rect = statusAnchorRect() else { return nil }
-        let placed = NSScreen.screens.contains {
-            rect.midX >= $0.frame.minX && rect.midX <= $0.frame.maxX && rect.maxY >= $0.frame.maxY - 2
-        }
+        let placed = MenuBarStatus.isItemPlaced(itemFrame: rect, screenFrames: NSScreen.screens.map(\.frame))
         return placed ? rect : nil
     }
 

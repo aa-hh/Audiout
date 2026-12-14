@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+import Foundation
 import Testing
 @testable import AudioutCore
 @testable import AudioutSharedUI
@@ -476,5 +477,43 @@ import Testing
         #expect(back.slash < 1 && back.ringsAway == 1)
         #expect(abs(Blend.duration(from: muted, to: playing, reduceMotion: false) - 0.3) < 1e-9)
         #expect(Blend.between(playing, muted, elapsed: 0, reduceMotion: true) == muted)
+    }
+
+    // Judging the frame against any screen instead of the one holding its centre turns it red.
+    @Test func unplacedFrameIsNotPlacedWhenADisplaySitsBelow() {
+        #expect(!MenuBarStatus.isItemPlaced(
+            itemFrame: CGRect(x: 0, y: 0, width: 30, height: 22),
+            screenFrames: [CGRect(x: 0, y: 0, width: 1512, height: 982),
+                           CGRect(x: 0, y: -1080, width: 1920, height: 1080)]))
+    }
+
+    // Dropping the top-edge requirement turns it red.
+    @Test func unplacedFrameIsNotPlacedOnASingleDisplay() {
+        #expect(!MenuBarStatus.isItemPlaced(
+            itemFrame: CGRect(x: 0, y: 0, width: 30, height: 22),
+            screenFrames: [CGRect(x: 0, y: 0, width: 1512, height: 982)]))
+    }
+
+    // Refusing a frame that reaches its own screen's top turns it red.
+    @Test func frameAtItsOwnScreensTopIsPlacedWithADisplayBelow() {
+        #expect(MenuBarStatus.isItemPlaced(
+            itemFrame: CGRect(x: 1200, y: 958, width: 30, height: 24),
+            screenFrames: [CGRect(x: 0, y: 0, width: 1512, height: 982),
+                           CGRect(x: 0, y: -1080, width: 1920, height: 1080)]))
+    }
+
+    // Requiring the topmost screen's edge turns it red.
+    @Test func frameAtItsOwnScreensTopIsPlacedWithADisplayAbove() {
+        #expect(MenuBarStatus.isItemPlaced(
+            itemFrame: CGRect(x: 1700, y: 1056, width: 30, height: 24),
+            screenFrames: [CGRect(x: 0, y: 0, width: 1920, height: 1080),
+                           CGRect(x: 204, y: 1080, width: 1512, height: 982)]))
+    }
+
+    // Removing the fallback for a centre on no screen turns it red.
+    @Test func frameAboveTheScreenTopCountsAsAutoHiddenMenuBar() {
+        #expect(MenuBarStatus.isItemPlaced(
+            itemFrame: CGRect(x: 1200, y: 982, width: 30, height: 24),
+            screenFrames: [CGRect(x: 0, y: 0, width: 1512, height: 982)]))
     }
 }

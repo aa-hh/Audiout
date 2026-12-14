@@ -268,6 +268,24 @@ public enum MenuBarStatus {
         state == .connecting && style == .audiout && !isMuted && !reduceMotion
     }
 
+    /// Whether the status item's window has been placed in a menu bar. Frames
+    /// are global screen coordinates. Before macOS places the item its window
+    /// sits at the main screen's bottom-left corner, which is the top of any
+    /// display arranged below, so the frame is judged against the screen that
+    /// holds its centre. A frame whose centre is on no screen is the
+    /// auto-hidden menu bar case and counts when it is at or above a screen's
+    /// top. An auto-hidden item whose centre lands on a display arranged above
+    /// reads as not placed.
+    public static func isItemPlaced(itemFrame: CGRect, screenFrames: [CGRect]) -> Bool {
+        let centre = CGPoint(x: itemFrame.midX, y: itemFrame.midY)
+        if let home = screenFrames.first(where: { $0.contains(centre) }) {
+            return itemFrame.maxY >= home.maxY - 2
+        }
+        return screenFrames.contains {
+            itemFrame.midX >= $0.minX && itemFrame.midX <= $0.maxX && itemFrame.maxY >= $0.maxY - 2
+        }
+    }
+
     /// The stock SF Symbol for a state, used by the Speaker icon style.
     public static func symbolName(for state: State) -> String {
         switch state {

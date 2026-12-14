@@ -335,6 +335,14 @@ public final class GeneralSettingsViewController: NSViewController, SettingsRead
         NSPasteboard.general.setString(anonymousIDField.stringValue, forType: .string)
     }
 
+    /// Consent can change outside this pane while the pane is cached.
+    private func syncConsentFromSettings() {
+        let enabled = settings.telemetryEnabled
+        consentSwitch.state = enabled ? .on : .off
+        consentRow?.helpText = Self.consentHintLine(enabled)
+        syncAnonymousIDRow()
+    }
+
     /// Mounts the Anonymous ID row under the consent row exactly while
     /// `Analytics.anonymousID` has a value, i.e. while sharing is on.
     private func syncAnonymousIDRow() {
@@ -368,6 +376,7 @@ public final class GeneralSettingsViewController: NSViewController, SettingsRead
     public override func viewWillAppear() {
         super.viewWillAppear()
         syncFromLoginItem()
+        syncConsentFromSettings()
     }
 
     @objc private func openLoginItemsTapped() { loginItem.openSystemSettingsLoginItems() }

@@ -20,7 +20,8 @@ import AudioutSharedUI
 ///
 /// What it shows is decided by the pure `AudioutSharedUI.MenuBarStatus`:
 /// - the rings (or the symbol's waves) show the Main Out master as the
-///   integer percent the panel shows; mute greys every ring and adds a slash;
+///   integer percent the panel shows; a mute slides the rings away, moves
+///   the speaker to the middle of the icon and draws a slash through it;
 /// - the speaker is solid while anything leaves the Mac (Main Out or a live
 ///   per-app route), an outline otherwise; while a Main Out member connects the
 ///   rings pulse outward (`MenuBarStatus.connectingPulse`) on a display link
@@ -35,7 +36,8 @@ import AudioutSharedUI
 ///
 /// The icon re-renders on a change of state, percent or mute, on any defaults
 /// change (the style setting), and on an accessibility display change
-/// (Increase Contrast). A percent change steps the lit rings with no animation.
+/// (Increase Contrast). A change of rings or mute fades from the old look to
+/// the new one (`MenuBarStatus.IconBlend`).
 ///
 /// While the panel is open and unpinned after a menu-bar click, macOS darkens
 /// the item's cell itself; nothing here draws a background. On macOS 27 that
@@ -83,7 +85,12 @@ final class StatusItemController: NSObject {
 
     /// The `eventNumber` of the last secondary click that raised the menu, so
     /// one click seen by both the delegate and the button action raises it once.
+    /// Never 0: status-item clicks carry 0, which means unknown.
     private var lastSecondaryClickEventNumber: Int?
+
+    /// Set when `statusItem(_:didBegin:)` raised the menu for a secondary
+    /// click, so the button action for that same click skips it once (macOS 27).
+    private var secondaryMenuShownBySession = false
 
     /// Supplies the menu to show on a SECONDARY click (right-click or
     /// control-click) of the status button — the discoverable home for Quit,
@@ -144,8 +151,11 @@ final class StatusItemController: NSObject {
         // Fire on right-mouse too so a secondary click can raise the context menu
         // instead of toggling the popover.
         //
-        // Both stay on mouse-UP deliberately. Firing the primary on mouse-DOWN
-        // was tried against the "a fast click does nothing" report (2026-09-05)
+        // On macOS 14.4 to 26 both stay on mouse-UP deliberately. On macOS 27
+        // the expanded-interface session (`statusItem(_:didBegin:)`) opens the
+        // panel on whatever event begins the session instead. Firing the
+        // primary on mouse-DOWN was tried against the "a fast click does
+        // nothing" report (2026-09-05)
         // and did NOT fix it — the cause was the surface fronting inside this
         // click's event dispatch, not a lost event (see
         // `AppSurfaceController.frontAfterClickDispatch`). Acting on down only
@@ -161,7 +171,11 @@ final class StatusItemController: NSObject {
             // The expanded-interface delegate owns primary mouse clicks here. A
             // press with no mouse behind it (VoiceOver, keyboard navigation of
             // the menu bar) starts no session, so it opens the panel directly.
-            if isSecondary, let event { _ = showSecondaryClickMenu(for: event, button: sender) }
+            if isSecondary, secondaryMenuShownBySession {
+                secondaryMenuShownBySession = false
+            } else if isSecondary, let event {
+                _ = showSecondaryClickMenu(for: event, button: sender)
+            }
             if !isSecondary, !Self.isMouseClick(event) { _ = onButtonClicked?(sender) }
             return
         }
@@ -187,11 +201,14 @@ final class StatusItemController: NSObject {
     }
 
     /// Raises the secondary-click menu under `button`. A second call for the
-    /// same click does nothing. Returns `false` when there is no menu to show.
+    /// same click does nothing, judged by `eventNumber`; a zero event number
+    /// means unknown (status-item clicks carry 0), so it is never matched or
+    /// stored. Returns `false` when there is no menu to show.
     private func showSecondaryClickMenu(for event: NSEvent, button: NSStatusBarButton) -> Bool {
-        guard event.eventNumber != lastSecondaryClickEventNumber else { return true }
+        let number = event.eventNumber
+        guard number == 0 || number != lastSecondaryClickEventNumber else { return true }
         guard let menu = secondaryClickMenu?() else { return false }
-        lastSecondaryClickEventNumber = event.eventNumber
+        if number != 0 { lastSecondaryClickEventNumber = number }
         // Assign the menu just for this click, let AppKit position + track it
         // under the button, then clear it so ordinary clicks keep toggling the
         // popover. This is the documented way to mix a click-action with an
@@ -376,7 +393,10 @@ extension StatusItemController: NSStatusItemExpandedInterfaceDelegate {
         let event = NSApp.currentEvent
         if Self.isSecondaryClick(event), let event {
             session.cancel()
-            if let button = statusItem.button { _ = showSecondaryClickMenu(for: event, button: button) }
+            if let button = statusItem.button,
+               showSecondaryClickMenu(for: event, button: button) {
+                secondaryMenuShownBySession = true
+            }
             return
         }
         guard let button = statusItem.button, onButtonClicked?(button) == true else {

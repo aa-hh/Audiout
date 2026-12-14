@@ -142,7 +142,7 @@ import Testing
         #expect(connecting.tiffRepresentation != idle.tiffRepresentation)
     }
 
-    // Drawing the streaming speaker as an outline, or moving the cabinet off pixel (10, 7), turns it red.
+    // Drawing the streaming speaker as an outline, or moving the cabinet off pixel (13, 7), turns it red.
     @Test func drawnIcon_speakerIsSolidWhileStreaming() throws {
         #expect(cabinetInside(try drawn(.streaming)) > 0.9)
     }

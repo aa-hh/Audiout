@@ -420,8 +420,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
     private var primingSpeakerBluetooth = false
 
     /// The app's device model, kept as a pure function of backend events. Keyed
-    /// by `Device.id`. T-U2 reads this to build rows; for now it just backs the
-    /// placeholder master-volume value the status symbol tracks.
+    /// by `Device.id`. T-U2 reads this to build rows; it also feeds the menu bar
+    /// icon, which `updateStatusItem()` refreshes.
     private var devicesByID: [String: Device] = [:] {
         // The Touch Bar play button pulses while any speaker is still starting
         // (a Cast receiver loading). The bar drops repeats of the same value.
@@ -3280,8 +3280,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
 
     /// Drive the app's device model from the backend's event stream (the ONLY
     /// state channel — OutputBackend.swift). For T-U1 we fold events into
-    /// `devicesByID`, refresh the placeholder master-volume symbol, and log to
-    /// stderr. T-U2 will additionally rebuild the menu here.
+    /// `devicesByID`, refresh the menu bar icon through `updateStatusItem()`,
+    /// and log to stderr. T-U2 will additionally rebuild the menu here.
     private func subscribeToBackendEvents() {
         let stream = backend.makeEventStream()
         eventTask = Task { [weak self] in

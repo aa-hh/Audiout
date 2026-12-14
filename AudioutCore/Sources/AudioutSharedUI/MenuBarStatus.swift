@@ -27,8 +27,8 @@ import Foundation
 ///   streaming look alone.
 /// - **idle** — everything else.
 ///
-/// Mute is not a state: it is a flag the icon draws as a slash, and it greys
-/// every ring. Volume is the Main Out master as the integer percent the panel
+/// Mute is not a state: it is a flag; the drawn icon then slides its rings
+/// away, moves the speaker to the middle and draws a slash through it. Volume is the Main Out master as the integer percent the panel
 /// shows (`GroupController.mainOutMasterVolume`), mapped to lit rings by
 /// ``ringLevel(percent:)``.
 public enum MenuBarStatus {

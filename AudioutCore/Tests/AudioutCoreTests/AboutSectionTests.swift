@@ -164,11 +164,15 @@ import AudioutCore
         #expect(about.test_supportContactText == "Questions or problems? Email support@audiout.app.")
     }
 
-    /// The honest accounting of what leaves this Mac, verbatim.
+    /// The honest accounting of what leaves this Mac, verbatim. Dropping the hardware-id hash or the usage statistics from `privacyText`, or restoring the claim that licence and updates are the only connections, turns it red.
     @Test func aboutStatesExactlyWhatTheAppSends() {
         let about = GeneralSettingsViewController(loginItem: FakeLoginItem())
             .test_about.test_aboutViewController
-        #expect(about.test_privacyText == "Discovery, routing, volume, and playback stay entirely on your network — none of it touches a server, even offline. Audiout’s only outside connections are about your licence and updates: a check of your key, a once-per-launch check-in (your key, a random per-Mac id, and the app version — nothing else), and the update check when one runs. A build compiled from source makes none of these.")
+        #expect(about.test_privacyText == "Discovery, routing, volume, and playback stay entirely on your network — none of it touches a server, even offline. Audiout’s outside connections are these. Licence: a check of your key, and a check-in at launch that sends your key, a random per-Mac id, a one-way hash of this Mac’s hardware id, and the app version; starting a free trial sends the same id and hash with the trial’s start date. Updates: the update check when one runs. Usage statistics and crash reports: on by default during the free trial, asked once on a paid copy, and off at any time in Settings › General. Audiout also fetches the current price and a small settings file; those requests send no data. A copy built from source has no licence server or updater, so it makes no licence, update or price request.")
+        #expect(about.test_privacyText.contains("one-way hash of this Mac’s hardware id"))
+        #expect(about.test_privacyText.contains("Usage statistics and crash reports"))
+        #expect(!about.test_privacyText.contains("only outside connections"))
+        #expect(!about.test_privacyText.contains("nothing else"))
     }
 
     @Test func viewSourceCodeButtonOpensTheRepositoryURLThroughTheInjectedSeam() {

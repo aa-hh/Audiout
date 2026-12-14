@@ -1020,27 +1020,30 @@ public final class NetworkFrameworkBrowser: ServiceBrowsing, @unchecked Sendable
         }
 
         let connection = NWConnection(to: endpoint, using: params)
+        // A newer resolve for the same key replaces the old probe.
+        probes[resultKey]?.cancel()
         probes[resultKey] = connection
         connection.stateUpdateHandler = { [weak self] state in
             guard let self else { return }
             switch state {
             case .ready:
                 self.queue.async {
-                    if let (address, family, port) = Self.resolvedAddress(connection) {
-                        self.onResolve?(ResolvedService(
-                            serviceType: serviceType,
-                            name: name,
-                            hostname: name,
-                            address: address,
-                            family: family,
-                            port: port,
-                            txtRecord: txt
-                        ))
-                    } else {
-                        Self.logIPv6Only(connection: connection, name: name)
+                    Self.finishReadyProbe(&self.probes, resultKey: resultKey, ownedBy: connection) {
+                        if let (address, family, port) = Self.resolvedAddress(connection) {
+                            self.onResolve?(ResolvedService(
+                                serviceType: serviceType,
+                                name: name,
+                                hostname: name,
+                                address: address,
+                                family: family,
+                                port: port,
+                                txtRecord: txt
+                            ))
+                        } else {
+                            Self.logIPv6Only(connection: connection, name: name)
+                        }
                     }
                     connection.cancel()
-                    Self.clearProbe(&self.probes, resultKey: resultKey, ifOwnedBy: connection)
                 }
             case .failed, .cancelled:
                 self.queue.async {
@@ -1090,6 +1093,19 @@ public final class NetworkFrameworkBrowser: ServiceBrowsing, @unchecked Sendable
         return true
     }
 
+    /// A ready probe that is no longer the current one for its key (removed,
+    /// or replaced by a newer resolve) emits nothing.
+    static func finishReadyProbe(
+        _ probes: inout [String: NWConnection],
+        resultKey: String,
+        ownedBy connection: NWConnection,
+        emit: () -> Void
+    ) {
+        if clearProbe(&probes, resultKey: resultKey, ifOwnedBy: connection) {
+            emit()
+        }
+    }
+
     /// Fallback attempt when the IPv4-forced probe fails outright (no IPv4
     /// route at all). Unconstrained by IP version, but `resolvedAddress` still
     /// rejects IPv6 across the board (see ``probeIPv4First``) — this fallback exists only so an IPv6-only device
@@ -1113,21 +1129,22 @@ public final class NetworkFrameworkBrowser: ServiceBrowsing, @unchecked Sendable
             switch state {
             case .ready:
                 self.queue.async {
-                    if let (address, family, port) = Self.resolvedAddress(connection) {
-                        self.onResolve?(ResolvedService(
-                            serviceType: serviceType,
-                            name: name,
-                            hostname: name,
-                            address: address,
-                            family: family,
-                            port: port,
-                            txtRecord: txt
-                        ))
-                    } else {
-                        Self.logIPv6Only(connection: connection, name: name)
+                    Self.finishReadyProbe(&self.probes, resultKey: resultKey, ownedBy: connection) {
+                        if let (address, family, port) = Self.resolvedAddress(connection) {
+                            self.onResolve?(ResolvedService(
+                                serviceType: serviceType,
+                                name: name,
+                                hostname: name,
+                                address: address,
+                                family: family,
+                                port: port,
+                                txtRecord: txt
+                            ))
+                        } else {
+                            Self.logIPv6Only(connection: connection, name: name)
+                        }
                     }
                     connection.cancel()
-                    Self.clearProbe(&self.probes, resultKey: resultKey, ifOwnedBy: connection)
                 }
             case .failed, .cancelled:
                 self.queue.async {

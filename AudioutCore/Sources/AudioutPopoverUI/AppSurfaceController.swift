@@ -124,6 +124,11 @@ public final class AppSurfaceController {
     private var remoteSurveyCard: SurveyCardView?
     /// Posts a survey's email answer to the licence server; tests replace it.
     var surveyEmailSend: RemoteSurvey.Send = RemoteSurvey.defaultSend
+    /// Where `survey sent` goes with usage statistics off; `nil` when PostHog
+    /// is not set up. The app sets it.
+    public var surveyDirectTarget: () -> RemoteSurvey.DirectTarget? = { nil }
+    /// Posts that direct `survey sent`; tests replace it.
+    var surveyDirectSend: RemoteSurvey.Send = RemoteSurvey.defaultSend
     /// The first-open licence gate, from `presentLicenseGate` until
     /// `dismissLicenseGate`. Kept across closes and screen switches; its view
     /// is seated over whichever screen is mounted, Settings excepted.
@@ -617,17 +622,23 @@ public final class AppSurfaceController {
 
     /// Raise a remote survey's card over the current screen. It sends the
     /// events; an email answer goes only to the licence server, and only
-    /// when this build has one.
+    /// when this build has one. With usage statistics off, only `survey sent`
+    /// goes, posted straight to PostHog.
     private func presentRemoteSurveyCard(for survey: RemoteSurvey) {
         guard remoteSurveyCard == nil, surveyCard == nil, let host = shell.window?.contentView else { return }
-        let card = SurveyCardView(survey: survey)
+        let consent = settings.telemetryEnabled
+        let card = SurveyCardView(survey: survey, usageStatisticsOff: !consent)
         card.onSent = { [weak self] answers in
-            Analytics.captureStructured("survey sent", survey.sentProperties(answers))
+            if consent {
+                Analytics.captureStructured("survey sent", survey.sentProperties(answers))
+            } else if let self, let target = surveyDirectTarget() {
+                RemoteSurvey.postWithOneRetry(survey.directSentRequest(answers, target: target), send: surveyDirectSend)
+            }
             guard let self, let email = survey.email(in: answers), let server = settings.licenseServerURL else { return }
             RemoteSurvey.subscribe(email: email, server: server, send: surveyEmailSend)
         }
         card.onDismissed = { [weak self] in
-            Analytics.captureStructured("survey dismissed", survey.dismissedProperties($0))
+            if consent { Analytics.captureStructured("survey dismissed", survey.dismissedProperties($0)) }
             self?.removeSurveyCard()
         }
         card.onDone = { [weak self] in self?.removeSurveyCard() }

@@ -25,6 +25,9 @@ final class SurveyCardView: NSView {
     var onDone: (() -> Void)?
 
     let survey: RemoteSurvey
+    /// Adds `usageNote` under the first question.
+    private let usageStatisticsOff: Bool
+    static let usageNote = "Your answers are sent to Audiout with this Mac's random ID."
     private(set) var answers: [Int: RemoteSurvey.Answer] = [:]
     /// The question on screen; `nil` on the thank-you step.
     private(set) var index: Int? = 0
@@ -55,8 +58,9 @@ final class SurveyCardView: NSView {
     private static var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
     private static let contentWidth = M.cardWidth - 2 * (M.cardEdgeWidth + M.insetSide)
 
-    init(survey: RemoteSurvey) {
+    init(survey: RemoteSurvey, usageStatisticsOff: Bool = false) {
         self.survey = survey
+        self.usageStatisticsOff = usageStatisticsOff
         var orders: [Int: [String]] = [:]
         for (i, question) in survey.questions.enumerated() {
             switch question.kind {
@@ -316,7 +320,7 @@ final class SurveyCardView: NSView {
 
     // MARK: Step views
 
-    private func questionGroup(_ question: String, subline: String?) -> NSStackView {
+    private func questionGroup(_ question: String, subline: String?, note: String? = nil) -> NSStackView {
         let title = NSTextField(wrappingLabelWithString: question)
         title.font = Tokens.Font.display
         title.textColor = Tokens.Color.label
@@ -330,6 +334,14 @@ final class SurveyCardView: NSView {
             sub.isSelectable = false
             sub.preferredMaxLayoutWidth = Self.contentWidth
             views.append(sub)
+        }
+        if let note {
+            let noteLabel = NSTextField(wrappingLabelWithString: note)
+            noteLabel.font = Tokens.Font.caption
+            noteLabel.textColor = Tokens.Color.label2
+            noteLabel.isSelectable = false
+            noteLabel.preferredMaxLayoutWidth = Self.contentWidth
+            views.append(noteLabel)
         }
         card.setAccessibilityTitleUIElement(title)
         let stack = NSStackView(views: views)
@@ -391,7 +403,8 @@ final class SurveyCardView: NSView {
 
     private func questionStep(_ index: Int) -> NSView {
         let question = survey.questions[index]
-        let header = questionGroup(question.text, subline: question.subline)
+        let header = questionGroup(question.text, subline: question.subline,
+                                   note: index == 0 && usageStatisticsOff ? Self.usageNote : nil)
         let answer: NSView
         let hasPrimary: Bool
         switch question.kind {

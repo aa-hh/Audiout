@@ -279,6 +279,38 @@ enum RemoteSurveyFixture {
         #expect(sends([400]) == 1)
     }
 
+    /// Red if the direct `survey sent` request moves off PostHog's capture
+    /// route, sends under any id but the injected one, drops an answer or an
+    /// app stamp, or gains a field or header (a licence key, device hash or
+    /// `$process_person_profile` would ride along).
+    @Test func directSentRequestCarriesOnlyAnswersAndAppStamps() throws {
+        let survey = RemoteSurveyFixture.nps
+        let answers: [Int: RemoteSurvey.Answer] = [0: .rating(9), 2: .text("Drops"), 4: .text("me@example.com")]
+        let target = RemoteSurvey.DirectTarget(
+            host: URL(string: "https://eu.i.posthog.com")!, token: "phc_test", distinctID: "0190-install",
+            appProperties: ["$app_namespace": "com.audiout.Audiout", "$app_version": "1.4.0", "internal": true])
+        let request = survey.directSentRequest(answers, target: target)
+        #expect(request.url?.absoluteString == "https://eu.i.posthog.com/capture/")
+        #expect(request.httpMethod == "POST")
+        #expect(request.timeoutInterval == 15)
+        #expect(request.allHTTPHeaderFields == ["Content-Type": "application/json"])
+        let data = try #require(request.httpBody)
+        let body = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(Set(body.keys) == ["api_key", "event", "distinct_id", "properties"])
+        #expect(body["api_key"] as? String == "phc_test")
+        #expect(body["event"] as? String == "survey sent")
+        #expect(body["distinct_id"] as? String == "0190-install")
+        let props = try #require(body["properties"] as? [String: Any])
+        let expectedKeys = Set(survey.sentProperties(answers).keys).union(target.appProperties.keys)
+        #expect(Set(props.keys) == expectedKeys)
+        #expect(props["$survey_response_q1"] as? String == "9")
+        #expect(props["$survey_response_q3"] as? String == "Drops")
+        #expect(props["$survey_response_q5"] as? String == "provided")
+        #expect(props["$app_namespace"] as? String == "com.audiout.Audiout")
+        #expect(props["internal"] as? Bool == true)
+        #expect(!String(decoding: data, as: UTF8.self).contains("me@example"))
+    }
+
     /// Red if `recordFailure` stops bucketing by day or pruning past 90 days,
     /// or the failure rule stops summing only the last `days` days.
     @Test func failureBucketsCountAndPrune() {
@@ -302,11 +334,11 @@ enum RemoteSurveyFixture {
     private static let unruled = RemoteSurvey.parseAll(
         RemoteSurveyFixture.payload([RemoteSurveyFixture.json(rules: [:])]), now: now)[0]
 
-    /// Red if the fetcher fetches or invites without consent, offers its
-    /// survey while the expired-trial survey is owed and its invite can go up,
-    /// holds it back while that invite cannot, or builds the eligibility
-    /// context (it reads `now`) with no survey fetched.
-    @Test func fetcherYieldsToExpiredTrialAndConsent() {
+    /// Red if the fetcher stops fetching or inviting with usage statistics
+    /// off, offers its survey while the expired-trial survey is owed and its
+    /// invite can go up, holds it back while that invite cannot, or builds the
+    /// eligibility context (it reads `now`) with no survey fetched.
+    @Test func fetcherYieldsToExpiredTrialNotConsent() {
         var count = 0
         var nowReads = 0
         func fetcher(_ settings: AppSettings, trialInviteUp: @escaping () -> Bool = { true },
@@ -328,10 +360,12 @@ enum RemoteSurveyFixture {
         plain.refresh(analyticsAvailable: true)
         #expect(plain.invite == Self.unruled)
         settings.telemetryAsked = true
-        #expect(plain.invite == nil)
+        #expect(!settings.telemetryEnabled)
+        #expect(plain.invite == Self.unruled)
         let noConsent = fetcher(settings)
         noConsent.refresh(analyticsAvailable: true)
-        #expect(count == 1)
+        #expect(count == 2)
+        #expect(noConsent.invite == Self.unruled)
 
         let owed = AppSettings(defaults: isolation.makeDefaults(), licenseServerURL: Self.server)
         TrialClock.start(settings: owed, now: Date().addingTimeInterval(-30 * Self.day))

@@ -5117,6 +5117,21 @@ extension SerializedSharedState {
             #expect(popover.test_systemAirPlayNoteText == PopoverController.trialPillText(daysLeft: 9))
         }
 
+        /// Red if the remote invite stops going up with usage statistics off,
+        /// or its `survey shown` starts reaching PostHog without consent.
+        @Test func remoteInviteShowsWithoutConsentAndReportsNothing() {
+            let (popover, _) = makePopover()
+            let remote = RemoteInvite()
+            remote.wire(popover)
+            let seen = StructuredEvents.recording(consent: false) {
+                popover.test_simulateOpen()
+                popover.rebuild()
+            }
+            #expect(popover.test_systemAirPlayNoteText == RemoteSurveyFixture.nps.inviteText)
+            #expect(remote.shownCalls == 1)
+            #expect(seen.names().isEmpty)
+        }
+
         /// Red if `refreshRemoteSurveyInvite` stops checking
         /// `raisedSurveyInvite`: the remote invite would cover the
         /// expired-trial invite and both would report shown.
@@ -5254,13 +5269,13 @@ final class StructuredEvents: @unchecked Sendable {
     var all: [(String, [String: any Sendable])] { lock.withLock { items } }
     func names() -> [String] { all.map(\.0) }
 
-    static func recording(_ body: () -> Void) -> StructuredEvents {
+    static func recording(consent: Bool = true, _ body: () -> Void) -> StructuredEvents {
         let events = StructuredEvents()
         Analytics.install(Analytics.Sink(capture: { _, _ in }, captureError: { _, _ in },
                                          consentChanged: { _ in },
                                          captureStructured: { name, props in
                                              events.lock.withLock { events.items.append((name, props)) }
-                                         }), consent: true)
+                                         }), consent: consent)
         defer { Analytics.install(nil, consent: false) }
         body()
         return events

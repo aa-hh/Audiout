@@ -133,6 +133,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
             .first?.appendingPathComponent("Audiout/internal")
         if let internalMarker, FileManager.default.fileExists(atPath: internalMarker.path) {
             PostHogSDK.shared.register(["internal": true])
+            postHogAppProperties["internal"] = true
         }
         // `distribution` separates the copies we ship from copies built out of
         // the public repository. The project token is committed (it is a
@@ -144,6 +145,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
         // populations blend.
         let distribution = CodeSignature.teamIdentifier() == Self.officialTeamIdentifier ? "official" : "source"
         PostHogSDK.shared.register(["distribution": distribution])
+        postHogAppProperties["distribution"] = distribution
         Analytics.install(Analytics.Sink(
             capture: { PostHogSDK.shared.capture($0, properties: $1) },
             captureError: { name, properties in
@@ -199,6 +201,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
     /// the expired-trial survey is fetched with the same pair.
     private var postHogProjectToken = ""
     private var postHogHost = ""
+    /// What a `survey sent` posted outside the SDK carries to match the SDK's
+    /// own stamps, so PostHog's test-account filter still sees it: bundle id,
+    /// app version, the GeoIP opt-out, and `internal` / `distribution` as
+    /// registered in `configurePostHog()`.
+    private var postHogAppProperties: [String: any Sendable] = [
+        "$app_namespace": Bundle.main.bundleIdentifier ?? "",
+        "$app_version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "",
+        "$geoip_disable": true,
+    ]
 
     private lazy var localPrice = LocalPrice(settings: settings)
     private lazy var trialSurveyFetcher = ExpiredTrialSurvey.Fetcher(settings: settings) { [weak self] completion in
@@ -1605,6 +1616,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
             groupsContent: { [unowned self] in self.groupsScreenContent() },
             speakersContent: { [unowned self] in self.speakersScreenContent() },
             settingsContent: { [unowned self] in self.makeSettingsRoot() })
+        // `survey sent` with usage statistics off, posted straight to PostHog
+        // under the id the SDK sends this install's events with (its stored
+        // distinct id, readable while opted out).
+        surface.surveyDirectTarget = { [weak self] in
+            guard let self, analyticsAvailable, let host = URL(string: postHogHost) else { return nil }
+            return RemoteSurvey.DirectTarget(host: host, token: postHogProjectToken,
+                                             distinctID: PostHogSDK.shared.getDistinctId(),
+                                             appProperties: postHogAppProperties)
+        }
         // The Scenes and Speakers content skips its rebuild while hidden (B8) and has no
         // window of its own to ask about visibility any more, so the surface
         // tells it which screen the user is looking at.

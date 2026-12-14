@@ -199,7 +199,10 @@ public enum Analytics {
     /// ``capture(_:_:)`` cannot.
     /// No sink, no consent, or a sink without `captureStructured`: no send.
     ///
-    /// Like ``captureError(_:_:)``, nothing is held while consent is off.
+    /// Like ``captureError(_:_:)``, nothing is held while consent is off. A
+    /// remote survey's `survey sent` without consent does not come here:
+    /// ``RemoteSurvey/directSentRequest(_:target:)`` posts it (owner's call,
+    /// 2026-12-14).
     ///
     /// The privacy fence (PRODUCT.md Data Collection) applies to every
     /// property, with one owner-approved exception: any in-app survey's

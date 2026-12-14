@@ -1194,7 +1194,10 @@ invite it comes back on later opens until the third close with neither
 clicked, which counts as declined.
 Answer raises `SurveyCardView`: the expired-trial card's ground, card,
 progress line, step slide, appear motion, footer and thank-you step, with one
-question per step in the order the survey's branching gives. The progress line
+question per step in the order the survey's branching gives. With usage
+statistics off, the first question carries one more line under its question
+(and under any subline), "Your answers are sent to Audiout with this Mac's
+random ID.", in `caption` / `label2`. The progress line
 fills by question (step n of m is n/m) and is full on the thank-you step. A
 choice question uses the same answer tiles; a choice with no SF Symbol named
 in the survey has no well, and its label starts 14 pt from the leading edge.

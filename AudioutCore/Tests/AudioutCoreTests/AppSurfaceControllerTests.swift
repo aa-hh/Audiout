@@ -1443,13 +1443,16 @@ extension SerializedSharedState {
     @MainActor
     @Suite final class AppSurfaceControllerTests_Survey: IsolatedSuite {
 
-        private func makeSurface() -> (AppSurfaceController, PopoverController) {
+        /// `consent: false` turns usage statistics off before any card opens.
+        private func makeSurface(consent: Bool = true) -> (AppSurfaceController, PopoverController) {
             let popover = PopoverController(
                 appRouting: AppRoutingController(store: AppRouteStore(directory: scratchDir), loadPersisted: false),
                 runningAppsProvider: { [] })
+            let settings = AppSettings(defaults: isolatedDefaults, licenseServerURL: Self.server)
+            if !consent { settings.telemetryAsked = true }
             let surface = AppSurfaceController(
                 popoverController: popover,
-                settings: AppSettings(defaults: isolatedDefaults, licenseServerURL: Self.server),
+                settings: settings,
                 groupsContent: {
                     let vc = NSViewController()
                     vc.view = NSView(frame: NSRect(x: 0, y: 0, width: SurfaceLayout.width, height: 464))
@@ -1464,6 +1467,18 @@ extension SerializedSharedState {
         }
 
         private static let server = URL(string: "https://license.example.com")!
+        private static let directTarget = RemoteSurvey.DirectTarget(
+            host: URL(string: "https://eu.i.posthog.com")!, token: "phc_test", distinctID: "install-distinct-id",
+            appProperties: ["$app_namespace": "com.audiout.Audiout"])
+
+        /// Points the surface's direct `survey sent` at `directTarget` and
+        /// returns what it posts.
+        private func recordDirectSends(_ surface: AppSurfaceController) -> () -> [URLRequest] {
+            var requests: [URLRequest] = []
+            surface.surveyDirectTarget = { Self.directTarget }
+            surface.surveyDirectSend = { request, done in requests.append(request); done(200) }
+            return { requests }
+        }
 
         private func presentCard(_ surface: AppSurfaceController, _ popover: PopoverController) -> TrialSurveyCardView? {
             popover.onSurveyAnswer?(ExpiredTrialSurveyFixture.survey)
@@ -1608,6 +1623,7 @@ extension SerializedSharedState {
             let card = try #require(presentRemoteCard(surface, popover))
             var requests: [URLRequest] = []
             surface.surveyEmailSend = { request, done in requests.append(request); done(202) }
+            let directSends = recordDirectSends(surface)
             let seen = StructuredEvents.recording {
                 card.test_pick(9)
                 card.test_pick(3)
@@ -1627,7 +1643,49 @@ extension SerializedSharedState {
             #expect(props["$survey_response_q2"] as? String == "4")
             #expect(props["$survey_response_q3"] as? String == "Drops")
             #expect(requests.isEmpty)
+            #expect(directSends().isEmpty)
             #expect(surface.test_remoteSurveyCard == nil)
+        }
+
+        /// Red if Send with usage statistics off goes through `Analytics`,
+        /// posts `survey sent` other than once under the install's distinct id,
+        /// or stops posting the email to the licence server.
+        @Test func consentOffSendPostsOnceDirect() throws {
+            let (surface, popover) = makeSurface(consent: false)
+            let card = try #require(presentRemoteCard(surface, popover))
+            var emailRequests: [URLRequest] = []
+            surface.surveyEmailSend = { request, done in emailRequests.append(request); done(202) }
+            let directSends = recordDirectSends(surface)
+            let seen = StructuredEvents.recording {
+                walkToEmail(card)
+                card.test_typeEmail("pat@example.com")
+                card.test_primary()
+            }
+            #expect(seen.names().isEmpty)
+            #expect(emailRequests.count == 1)
+            let request = try #require(directSends().first)
+            #expect(directSends().count == 1)
+            let data = try #require(request.httpBody)
+            let body = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            #expect(body["event"] as? String == "survey sent")
+            #expect(body["distinct_id"] as? String == "install-distinct-id")
+            let props = try #require(body["properties"] as? [String: Any])
+            #expect(props["$survey_response_q1"] as? String == "9")
+        }
+
+        /// Red if closing the card with usage statistics off reports
+        /// `survey dismissed`, partly answered or not, by either path.
+        @Test func consentOffDismissSendsNothing() throws {
+            let (surface, popover) = makeSurface(consent: false)
+            let card = try #require(presentRemoteCard(surface, popover))
+            let directSends = recordDirectSends(surface)
+            let seen = StructuredEvents.recording {
+                card.test_pick(9)
+                surface.shell.test_panel?.cancelOperation(nil)
+            }
+            #expect(surface.test_remoteSurveyCard == nil)
+            #expect(seen.names().isEmpty)
+            #expect(directSends().isEmpty)
         }
 
         /// Red if the primary button's title goes back to reading "Send" only

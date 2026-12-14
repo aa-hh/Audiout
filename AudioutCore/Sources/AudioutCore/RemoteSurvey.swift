@@ -521,11 +521,50 @@ public struct RemoteSurvey: Equatable, Sendable {
     /// Posts the address, and once more at once only after a transport error
     /// or a 5xx. A 202, 400 or 429 is final.
     public static func subscribe(email: String, server: URL, send: @escaping Send = defaultSend) {
-        let request = subscribeRequest(email: email, server: server)
+        postWithOneRetry(subscribeRequest(email: email, server: server), send: send)
+    }
+
+    /// Sends `request`, and once more at once only after a transport error or a 5xx.
+    public static func postWithOneRetry(_ request: URLRequest, send: @escaping Send = defaultSend) {
         send(request) { status in
             guard status.map({ (500..<600).contains($0) }) ?? true else { return }
             send(request) { _ in }
         }
+    }
+
+    /// Where `survey sent` goes when usage statistics are off and the PostHog
+    /// SDK, opted out, drops every event. `distinctID` is the id the SDK sends
+    /// this install's events under; `appProperties` the app-identifying
+    /// properties the SDK would stamp (`$app_namespace`, `$app_version`,
+    /// `internal`, …). Owner's call, 2026-12-14.
+    public struct DirectTarget {
+        public var host: URL
+        public var token: String
+        public var distinctID: String
+        public var appProperties: [String: any Sendable]
+
+        public init(host: URL, token: String, distinctID: String, appProperties: [String: any Sendable]) {
+            self.host = host
+            self.token = token
+            self.distinctID = distinctID
+            self.appProperties = appProperties
+        }
+    }
+
+    /// `survey sent` as one PostHog `/capture/` request: the project token, the
+    /// install's distinct id, and the survey's answer properties over the
+    /// app-identifying ones. Nothing else.
+    public func directSentRequest(_ answers: [Int: Answer], target: DirectTarget) -> URLRequest {
+        var properties = target.appProperties
+        properties.merge(sentProperties(answers)) { _, survey in survey }
+        let body: [String: Any] = ["api_key": target.token, "event": "survey sent",
+                                   "distinct_id": target.distinctID, "properties": properties]
+        var request = URLRequest(url: target.host.appending(path: "capture/"))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        request.timeoutInterval = 15
+        return request
     }
 
     public static func defaultSend(_ request: URLRequest, _ completion: @escaping (Int?) -> Void) {
@@ -611,10 +650,12 @@ extension RemoteSurvey {
             self.fetch = fetch
         }
 
-        /// Fetch with consent, unless a fetch is running, one succeeded in the
-        /// last 24 hours, or one failed in the last hour.
+        /// Fetch when PostHog's host and token are set up, whatever the
+        /// usage-statistics setting (owner's call, 2026-12-14), unless a fetch
+        /// is running, one succeeded in the last 24 hours, or one failed in
+        /// the last hour.
         public func refresh(analyticsAvailable: Bool) {
-            guard analyticsAvailable, settings.telemetryEnabled, !inFlight else { return }
+            guard analyticsAvailable, !inFlight else { return }
             if let lastSuccess, now().timeIntervalSince(lastSuccess) < Self.successWait { return }
             if let lastFailure, now().timeIntervalSince(lastFailure) < Self.failureWait { return }
             inFlight = true
@@ -631,16 +672,15 @@ extension RemoteSurvey {
             }
         }
 
-        /// The first eligible survey; `nil` without consent, with no unhandled
-        /// survey fetched, or while the expired-trial survey is owed and its
-        /// invite can go up. Builds the context (a keychain read on a paid
+        /// The first eligible survey, whatever the usage-statistics setting;
+        /// `nil` with no unhandled survey fetched, or while the expired-trial
+        /// survey is owed and its invite can go up. Builds the context (a keychain read on a paid
         /// install) only when a survey could be offered.
         public var invite: RemoteSurvey? {
             let handled = settings.surveyHandledKeys
             guard surveys.contains(where: { !handled.contains($0.key) }) else { return nil }
-            let consent = settings.telemetryEnabled
-            guard consent,
-                  !(ExpiredTrialSurvey.isOwed(settings: settings, consent: consent) && expiredTrialInviteAvailable())
+            guard !(ExpiredTrialSurvey.isOwed(settings: settings, consent: settings.telemetryEnabled)
+                    && expiredTrialInviteAvailable())
             else { return nil }
             let context = RemoteSurvey.context(settings: settings, appVersion: appVersion, now: now())
             return surveys.first { $0.isEligible(context) }

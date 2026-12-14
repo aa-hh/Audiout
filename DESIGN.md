@@ -1916,8 +1916,8 @@ mute or Reduce Motion rules it out. Under Reduce Motion the icon holds the
 first frame: inner ring lit, the others unlit.
 
 Every other change of look fades instead of snapping (`MenuBarStatus.IconBlend`,
-ticked by its own display link at up to 60 frames a second, only while a fade
-runs). A ring lights over 0.18 s and dims over 0.12 s, each easing out with no
+kept by `MenuBarStatus.IconFader` and ticked by its own display link at up
+to 60 frames a second, only while a fade runs). A ring lights over 0.18 s and dims over 0.12 s, each easing out with no
 overshoot; when several change at once they go 0.06 s apart, outward when
 lighting and inward when dimming, like sound leaving the speaker and dying
 back into it. When playback starts the speaker fills from the bottom over

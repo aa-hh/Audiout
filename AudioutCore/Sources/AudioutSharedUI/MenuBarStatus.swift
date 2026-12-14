@@ -242,6 +242,77 @@ public enum MenuBarStatus {
         }
     }
 
+    /// The icon's fade between resting looks: what it shows now, where the
+    /// running fade began and where it is heading. It owns no timer; the
+    /// caller ticks it with its own clock while `isFading`.
+    public struct IconFader: Equatable, Sendable {
+        public private(set) var shown: IconBlend
+        public private(set) var isFading = false
+        private var from: IconBlend
+        private var target: IconBlend
+        private var startedAt: TimeInterval?
+
+        public init(resting: IconBlend) {
+            shown = resting
+            from = resting
+            target = resting
+        }
+
+        /// Heads for the look of `toState`. Leaving an unmuted connecting
+        /// state, the rings start from `pulseShowing`, the frame the pulse was
+        /// drawing over them, so leaving connecting never snaps, and a fade
+        /// still running continues from those rings rather than from where it
+        /// began. A change mid-fade starts over from what is showing, so a
+        /// quick run of changes never jumps. `animated` false snaps (the
+        /// Speaker style has nothing to fade). Returns whether a fade runs.
+        @discardableResult
+        public mutating func change(fromState: State, fromMuted: Bool,
+                                    toState: State, percent: Int, isMuted: Bool,
+                                    pulseShowing: [Double], animated: Bool) -> Bool {
+            let wasPulsing = fromState == .connecting && !fromMuted
+            let stillPulsing = toState == .connecting && !isMuted
+            if wasPulsing && !stillPulsing {
+                shown.rings = pulseShowing
+                if isFading {
+                    from = shown
+                    startedAt = nil
+                }
+            }
+            let next = IconBlend.resting(state: toState, percent: percent, isMuted: isMuted)
+            // Same target, but rings just restarted from the pulse: fade them
+            // home too, or they would freeze part-lit.
+            guard next != target || (!isFading && shown != next) else { return isFading }
+            from = shown
+            target = next
+            startedAt = nil
+            guard animated else {
+                shown = next
+                isFading = false
+                return false
+            }
+            isFading = true
+            return true
+        }
+
+        /// Moves the fade to clock time `now`; the first tick starts it.
+        /// Returns whether it is still running.
+        @discardableResult
+        public mutating func tick(now: TimeInterval, reduceMotion: Bool) -> Bool {
+            guard isFading else { return false }
+            let start = startedAt ?? now
+            startedAt = start
+            let elapsed = now - start
+            if elapsed >= IconBlend.duration(from: from, to: target, reduceMotion: reduceMotion) {
+                shown = target
+                isFading = false
+                startedAt = nil
+            } else {
+                shown = IconBlend.between(from, target, elapsed: elapsed, reduceMotion: reduceMotion)
+            }
+            return isFading
+        }
+    }
+
     /// How far the connecting pulse has taken over the rings `elapsed`
     /// seconds after it began: it eases in (cubic) over its first 0.3 s from
     /// whatever the rings showed. Reduce Motion holds the pulse's first frame,

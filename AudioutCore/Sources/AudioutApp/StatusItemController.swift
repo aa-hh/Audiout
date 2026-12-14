@@ -65,14 +65,11 @@ final class StatusItemController: NSObject {
     /// The first tick's timestamp, and the time since it.
     private var pulseStart: CFTimeInterval?
     private var pulseElapsed: TimeInterval = 0
-    // The icon's fade between two resting looks: what it is showing now, where
-    // the running fade began and where it is heading. `fadeLink` ticks only
-    // while a fade runs.
-    private var blendShown = MenuBarStatus.IconBlend.resting(state: .idle, percent: 0, isMuted: false)
-    private var blendFrom = MenuBarStatus.IconBlend.resting(state: .idle, percent: 0, isMuted: false)
-    private var blendTarget = MenuBarStatus.IconBlend.resting(state: .idle, percent: 0, isMuted: false)
+    // The icon's fade between resting looks (`MenuBarStatus.IconFader`, where
+    // its rules live and are tested). `fadeLink` ticks it only while it fades.
+    private var fader = MenuBarStatus.IconFader(
+        resting: .resting(state: .idle, percent: 0, isMuted: false))
     private var fadeLink: CADisplayLink?
-    private var fadeStart: CFTimeInterval?
 
     /// Invoked when the user clicks the status button — the app toggles the
     /// panel relative to `button`. Returns `true` when this click started
@@ -233,67 +230,39 @@ final class StatusItemController: NSObject {
             masterVolumePercent: masterVolumePercent, isMuted: isMainOutMuted)
         guard next != presentation || masterVolumePercent != percent || isMainOutMuted != isMuted
         else { return }
-        let wasPulsing = presentation.state == .connecting && !isMuted
-        let stillPulsing = next.state == .connecting && !isMainOutMuted
+        let previous = presentation.state
+        let wasMuted = isMuted
         presentation = next
         percent = masterVolumePercent
         isMuted = isMainOutMuted
-        if wasPulsing && !stillPulsing {
-            // The pulse draws over the resting rings; start the fade from the
-            // frame it was showing so leaving connecting never snaps.
-            // `pulseElapsed` still holds that frame: `updatePulse` runs later.
-            blendShown.rings = MenuBarStatus.connectingRings(
-                blendShown.rings, elapsed: pulseElapsed, weight: pulseWeight)
-            if fadeLink != nil {
-                // A fade still running toward the same look must continue
-                // from these rings, not from where it began.
-                blendFrom = blendShown
-                fadeStart = nil
-            }
-        }
-        startFade()
+        // `pulseElapsed` still holds the pulse's last frame: `updatePulse` runs later.
+        let fading = fader.change(
+            fromState: previous, fromMuted: wasMuted,
+            toState: next.state, percent: masterVolumePercent, isMuted: isMainOutMuted,
+            pulseShowing: MenuBarStatus.connectingRings(
+                fader.shown.rings, elapsed: pulseElapsed, weight: pulseWeight),
+            animated: settings.menuBarIconStyle == .audiout && statusItem.button != nil)
+        setFadeLinkRunning(fading)
         renderButtonImage()
     }
 
-    /// Heads the icon for its new resting look. A fade already running starts
-    /// over from wherever it has reached, so a quick run of volume steps
-    /// never jumps. The Speaker style has nothing to fade and snaps.
-    private func startFade() {
-        let target = MenuBarStatus.IconBlend.resting(
-            state: presentation.state, percent: percent ?? 0, isMuted: isMuted)
-        // Same target, but the rings were just reseeded from the pulse: fade
-        // them home too, or they would freeze part-lit.
-        guard target != blendTarget || (fadeLink == nil && blendShown != target) else { return }
-        blendFrom = blendShown
-        blendTarget = target
-        fadeStart = nil
-        guard settings.menuBarIconStyle == .audiout, let button = statusItem.button else {
-            blendShown = target
-            return
-        }
-        if fadeLink == nil {
+    private func setFadeLinkRunning(_ running: Bool) {
+        if running, fadeLink == nil, let button = statusItem.button {
             let link = button.displayLink(target: self, selector: #selector(fadeTick(_:)))
             link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
             link.add(to: .main, forMode: .common)
             fadeLink = link
+        } else if !running, let link = fadeLink {
+            link.invalidate()
+            fadeLink = nil
         }
     }
 
     @objc private func fadeTick(_ link: CADisplayLink) {
-        let start = fadeStart ?? link.timestamp
-        fadeStart = start
-        let elapsed = link.timestamp - start
-        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        if elapsed >= MenuBarStatus.IconBlend.duration(from: blendFrom, to: blendTarget,
-                                                         reduceMotion: reduceMotion) {
-            blendShown = blendTarget
-            link.invalidate()
-            fadeLink = nil
-            fadeStart = nil
-        } else {
-            blendShown = MenuBarStatus.IconBlend.between(blendFrom, blendTarget, elapsed: elapsed,
-                                                         reduceMotion: reduceMotion)
-        }
+        let running = fader.tick(
+            now: link.timestamp,
+            reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+        setFadeLinkRunning(running)
         renderButtonImage()
     }
 
@@ -367,7 +336,7 @@ final class StatusItemController: NSObject {
             isMuted: isMuted,
             increaseContrast: NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast,
             pulseElapsed: pulseElapsed,
-            blend: blendShown,
+            blend: fader.shown,
             pulseWeight: pulseWeight)
         button.toolTip = presentation.toolTip
         button.setAccessibilityLabel("Audiout")

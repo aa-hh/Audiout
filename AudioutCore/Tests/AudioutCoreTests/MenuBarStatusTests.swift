@@ -477,4 +477,91 @@ import Testing
         #expect(abs(Blend.duration(from: muted, to: playing, reduceMotion: false) - 0.3) < 1e-9)
         #expect(Blend.between(playing, muted, elapsed: 0, reduceMotion: true) == muted)
     }
+
+    // MARK: - The fade's bookkeeping (IconFader)
+
+    private typealias Fader = MenuBarStatus.IconFader
+
+    private func fader(_ state: MenuBarStatus.State, percent: Int = 90, isMuted: Bool = false) -> Fader {
+        Fader(resting: Blend.resting(state: state, percent: percent, isMuted: isMuted))
+    }
+
+    // Snapping instead of fading, starting from the wrong look, or never settling turns it red.
+    @Test func fader_fadesToTheNewLookAndSettles() {
+        var f = fader(.idle)
+        let start = f.shown
+        let step1 = f.change(fromState: .idle, fromMuted: false, toState: .streaming, percent: 90,
+                         isMuted: false, pulseShowing: start.rings, animated: true)
+        #expect(step1)
+        let step2 = f.tick(now: 10, reduceMotion: false)
+        #expect(step2)
+        #expect(f.shown == start)
+        let step3 = f.tick(now: 11, reduceMotion: false)
+        #expect(!step3)
+        #expect(f.shown == Blend.resting(state: .streaming, percent: 90, isMuted: false))
+        #expect(!f.isFading)
+    }
+
+    // Restarting a fade from where it began instead of from what is showing turns it red.
+    @Test func fader_aChangeMidFadeStartsFromWhatIsShowing() {
+        var f = fader(.streaming, percent: 0)
+        f.change(fromState: .streaming, fromMuted: false, toState: .streaming, percent: 90,
+                 isMuted: false, pulseShowing: [0, 0, 0], animated: true)
+        f.tick(now: 0, reduceMotion: false)
+        f.tick(now: 0.1, reduceMotion: false)
+        let midway = f.shown
+        let step4 = f.change(fromState: .streaming, fromMuted: false, toState: .streaming, percent: 0,
+                         isMuted: false, pulseShowing: midway.rings, animated: true)
+        #expect(step4)
+        f.tick(now: 5, reduceMotion: false)
+        #expect(f.shown == midway)
+    }
+
+    // Letting the rings snap from the pulse's frame, or freeze there when the look is unchanged, turns it red.
+    @Test func fader_leavingConnectingFadesFromThePulseFrame() {
+        var f = fader(.connecting)
+        let pulse: [Double] = [1, 0.2, 0]
+        let step5 = f.change(fromState: .connecting, fromMuted: false, toState: .idle, percent: 90,
+                         isMuted: false, pulseShowing: pulse, animated: true)
+        #expect(step5)
+        f.tick(now: 0, reduceMotion: false)
+        #expect(f.shown.rings == pulse)
+        f.tick(now: 5, reduceMotion: false)
+        #expect(f.shown == Blend.resting(state: .idle, percent: 90, isMuted: false))
+    }
+
+    // Continuing a running fade from where it began after the pulse stopped drawing turns it red.
+    @Test func fader_leavingConnectingMidFadeContinuesFromThePulse() {
+        var f = fader(.streaming)
+        f.change(fromState: .streaming, fromMuted: false, toState: .connecting, percent: 90,
+                 isMuted: false, pulseShowing: [1, 1, 1], animated: true)
+        f.tick(now: 0, reduceMotion: false)
+        f.tick(now: 0.05, reduceMotion: false)
+        let pulse: [Double] = [0.4, 0.6, 0]
+        let step6 = f.change(fromState: .connecting, fromMuted: false, toState: .idle, percent: 90,
+                         isMuted: false, pulseShowing: pulse, animated: true)
+        #expect(step6)
+        f.tick(now: 3, reduceMotion: false)
+        #expect(f.shown.rings == pulse)
+    }
+
+    // Restarting the rings from the pulse while it is still drawing turns it red.
+    @Test func fader_stayingConnectingKeepsItsRings() {
+        var f = fader(.connecting)
+        let before = f.shown
+        let step7 = f.change(fromState: .connecting, fromMuted: false, toState: .connecting, percent: 20,
+                          isMuted: false, pulseShowing: [1, 1, 1], animated: true)
+        #expect(!step7)
+        #expect(f.shown == before)
+    }
+
+    // Fading in the Speaker style, which has nothing to fade, turns it red.
+    @Test func fader_snapsWhenNotAnimated() {
+        var f = fader(.idle)
+        let step8 = f.change(fromState: .idle, fromMuted: false, toState: .streaming, percent: 90,
+                          isMuted: false, pulseShowing: [0, 0, 0], animated: false)
+        #expect(!step8)
+        #expect(f.shown == Blend.resting(state: .streaming, percent: 90, isMuted: false))
+        #expect(!f.isFading)
+    }
 }

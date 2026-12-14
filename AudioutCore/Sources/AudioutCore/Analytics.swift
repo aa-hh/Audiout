@@ -194,15 +194,20 @@ public enum Analytics {
     }
 
     /// Sends an event whose properties are not all strings. It exists for
-    /// PostHog survey events (``ExpiredTrialSurvey``), whose properties carry
-    /// arrays of strings and of dictionaries that ``capture(_:_:)`` cannot.
+    /// PostHog survey events (``ExpiredTrialSurvey``, ``RemoteSurvey``), whose
+    /// properties carry arrays of strings and of dictionaries that
+    /// ``capture(_:_:)`` cannot.
     /// No sink, no consent, or a sink without `captureStructured`: no send.
     ///
-    /// Like ``captureError(_:_:)``, nothing is held while consent is off.
+    /// Like ``captureError(_:_:)``, nothing is held while consent is off. A
+    /// remote survey's `survey sent` without consent does not come here:
+    /// ``RemoteSurvey/directSentRequest(_:target:)`` posts it (owner's call,
+    /// 2026-12-14).
     ///
     /// The privacy fence (PRODUCT.md Data Collection) applies to every
-    /// property, with one owner-approved exception: the survey's free-text
-    /// answer, which is typed by the user and sent as written.
+    /// property, with one owner-approved exception: any in-app survey's
+    /// free-text answers, typed by the user and sent as written; an email
+    /// answer is never passed here.
     public static func captureStructured(_ event: StaticString, _ properties: [String: any Sendable]) {
         let snapshot: Sink? = state.withLock { s in
             guard s.consent else { return nil }

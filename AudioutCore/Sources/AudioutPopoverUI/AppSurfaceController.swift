@@ -120,6 +120,15 @@ public final class AppSurfaceController {
     private let settings: AppSettings
     /// The expired-trial survey, over the shell's content view while up.
     private var surveyCard: TrialSurveyCardView?
+    /// A remote survey (`RemoteSurvey`), over the shell's content view while up.
+    private var remoteSurveyCard: SurveyCardView?
+    /// Posts a survey's email answer to the licence server; tests replace it.
+    var surveyEmailSend: RemoteSurvey.Send = RemoteSurvey.defaultSend
+    /// Where `survey sent` goes with usage statistics off; `nil` when PostHog
+    /// is not set up. The app sets it.
+    public var surveyDirectTarget: () -> RemoteSurvey.DirectTarget? = { nil }
+    /// Posts that direct `survey sent`; tests replace it.
+    var surveyDirectSend: RemoteSurvey.Send = RemoteSurvey.defaultSend
     /// The first-open licence gate, from `presentLicenseGate` until
     /// `dismissLicenseGate`. Kept across closes and screen switches; its view
     /// is seated over whichever screen is mounted, Settings excepted.
@@ -293,6 +302,7 @@ public final class AppSurfaceController {
         popoverController.onMicPromptInFlightChanged = { [weak self] in self?.shell.setPermissionPromptInFlight($0) }
         popoverController.onMicPromptAnswered = { [weak self] in self?.shell.returnToFront() }
         popoverController.onSurveyAnswer = { [weak self] in self?.presentSurveyCard(for: $0) }
+        popoverController.onRemoteSurveyAnswer = { [weak self] in self?.presentRemoteSurveyCard(for: $0) }
 
         // The one header (D1): a real unified NSToolbar on the shell window,
         // both profiles. Attaching here — before anything shows — means the
@@ -362,6 +372,7 @@ public final class AppSurfaceController {
         shell.cancelHandler = { [weak self] in
             guard let self else { return false }
             if let surveyCard { return surveyCard.handleEscape() }
+            if let remoteSurveyCard { return remoteSurveyCard.handleEscape() }
             if selectedScreen == .mixer, popoverController.dismissThankYouCardForEscape() {
                 return true
             }
@@ -609,14 +620,51 @@ public final class AppSurfaceController {
         card.appear()
     }
 
+    /// Raise a remote survey's card over the current screen. It sends the
+    /// events; an email answer goes only to the licence server, and only
+    /// when this build has one. With usage statistics off, only `survey sent`
+    /// goes, posted straight to PostHog.
+    private func presentRemoteSurveyCard(for survey: RemoteSurvey) {
+        guard remoteSurveyCard == nil, surveyCard == nil, let host = shell.window?.contentView else { return }
+        let consent = settings.telemetryEnabled
+        let card = SurveyCardView(survey: survey, usageStatisticsOff: !consent)
+        card.onSent = { [weak self] answers in
+            if consent {
+                Analytics.captureStructured("survey sent", survey.sentProperties(answers))
+            } else if let self, let target = surveyDirectTarget() {
+                RemoteSurvey.postWithOneRetry(survey.directSentRequest(answers, target: target), send: surveyDirectSend)
+            }
+            guard let self, let email = survey.email(in: answers), let server = settings.licenseServerURL else { return }
+            RemoteSurvey.subscribe(email: email, server: server, send: surveyEmailSend)
+        }
+        card.onDismissed = { [weak self] in
+            if consent { Analytics.captureStructured("survey dismissed", survey.dismissedProperties($0)) }
+            self?.removeSurveyCard()
+        }
+        card.onDone = { [weak self] in self?.removeSurveyCard() }
+        host.addSubview(card)
+        NSLayoutConstraint.activate([
+            card.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+            card.trailingAnchor.constraint(equalTo: host.trailingAnchor),
+            card.topAnchor.constraint(equalTo: host.topAnchor),
+            card.bottomAnchor.constraint(equalTo: host.bottomAnchor),
+        ])
+        remoteSurveyCard = card
+        card.appear()
+    }
+
     /// End a card that is up, reporting it the way its own Not now would.
     private func dismissSurveyCard() {
         surveyCard?.dismiss()
+        remoteSurveyCard?.dismiss()
     }
 
+    /// Take down whichever survey card is up.
     private func removeSurveyCard() {
         surveyCard?.removeFromSuperview()
         surveyCard = nil
+        remoteSurveyCard?.removeFromSuperview()
+        remoteSurveyCard = nil
     }
 
     // MARK: First-open licence gate
@@ -1178,6 +1226,7 @@ public final class AppSurfaceController {
     /// The lazily-built pieces, `nil` until their tab is first selected.
     var test_mixerPanel: PopoverPanelViewController? { mixerPanel }
     var test_surveyCard: TrialSurveyCardView? { surveyCard }
+    var test_remoteSurveyCard: SurveyCardView? { remoteSurveyCard }
     /// The licence gate's overlay while one is presented (seated or not).
     public var test_licenseGateView: NSView? { licenseGate?.view }
     var test_groupsScreen: SurfaceScreenViewController? { groupsScreen }

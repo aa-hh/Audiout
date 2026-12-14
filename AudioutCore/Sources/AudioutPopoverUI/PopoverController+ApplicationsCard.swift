@@ -744,6 +744,15 @@ extension PopoverController: AppRowView.Delegate {
                 applyNoteSlot()
             }
         }
+        if let survey = raisedRemoteSurveyInvite {
+            if closed, onRemoteSurveyInviteUnanswered?(survey) ?? true {
+                Analytics.captureStructured("survey dismissed", survey.dismissedProperties([:]))
+                spendRemoteSurveyInvite(survey)
+            } else {
+                raisedRemoteSurveyInvite = nil
+                applyNoteSlot()
+            }
+        }
         // Nor do the Cast pending glows.
         for timer in castPendingTimers.values.flatMap(\.values) { timer.invalidate() }
         castPendingTimers.removeAll()

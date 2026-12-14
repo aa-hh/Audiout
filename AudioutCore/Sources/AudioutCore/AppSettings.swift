@@ -201,6 +201,13 @@ public struct AppSettings {
         static let trialEndedStreamingDays = "survey.trialEndedStreamingDays"
         static let expiredTrialSurveyDone = "survey.expiredTrialDone"
         static let expiredTrialUnansweredLooks = "survey.expiredTrialUnansweredLooks"
+        static let surveyStreamingDays = "survey.streamingDays"
+        static let surveyInstallSeenAt = "survey.installSeenAt"
+        static let surveyFailureDays = "survey.failureDays"
+        static let surveyHandledKeys = "survey.handled"
+        static let surveyUnansweredLooks = "survey.unansweredLooks"
+        static let surveyLastActivityAt = "survey.lastActivityAt"
+        static let surveyLastActivityKey = "survey.lastActivityKey"
         static let telemetryDailyActiveDay = "telemetry.dailyActiveDay"
         static let touchBarControls = "general.touchBarControls"
         static let menuBarIconStyle = "general.menuBarIconStyle"
@@ -1153,6 +1160,55 @@ public struct AppSettings {
     public var expiredTrialSurveyDone: Bool {
         get { defaults.bool(forKey: Keys.expiredTrialSurveyDone) }
         nonmutating set { defaults.set(newValue, forKey: Keys.expiredTrialSurveyDone) }
+    }
+
+    /// The distinct local days audio reached a speaker, counted for the
+    /// remote surveys (``RemoteSurvey``). Defaults to 0.
+    public var surveyStreamingDays: Int {
+        get { defaults.integer(forKey: Keys.surveyStreamingDays) }
+        nonmutating set { defaults.set(newValue, forKey: Keys.surveyStreamingDays) }
+    }
+
+    /// When a remote-survey check first ran on this install, for installs
+    /// with no trial start on record. `nil` until then.
+    public var surveyInstallSeenAt: Date? {
+        get { defaults.object(forKey: Keys.surveyInstallSeenAt) as? Date }
+        nonmutating set { defaults.set(newValue, forKey: Keys.surveyInstallSeenAt) }
+    }
+
+    /// Speaker connection failures by local day (`yyyy-MM-dd`), the last 90
+    /// days only. Defaults to empty.
+    public var surveyFailureDays: [String: Int] {
+        get { defaults.object(forKey: Keys.surveyFailureDays) as? [String: Int] ?? [:] }
+        nonmutating set { defaults.set(newValue, forKey: Keys.surveyFailureDays) }
+    }
+
+    /// The remote surveys (``RemoteSurvey/key``) answered, declined, or closed
+    /// unanswered on their last allowed open; never offered again. Defaults
+    /// to empty.
+    public var surveyHandledKeys: [String] {
+        get { defaults.stringArray(forKey: Keys.surveyHandledKeys) ?? [] }
+        nonmutating set { defaults.set(newValue, forKey: Keys.surveyHandledKeys) }
+    }
+
+    /// How many times the popover closed with a remote survey's invite up and
+    /// neither button clicked, by ``RemoteSurvey/key``. Defaults to empty.
+    public var surveyUnansweredLooks: [String: Int] {
+        get { defaults.object(forKey: Keys.surveyUnansweredLooks) as? [String: Int] ?? [:] }
+        nonmutating set { defaults.set(newValue, forKey: Keys.surveyUnansweredLooks) }
+    }
+
+    /// When any survey invite was last shown or spent. `nil` until then.
+    public var surveyLastActivityAt: Date? {
+        get { defaults.object(forKey: Keys.surveyLastActivityAt) as? Date }
+        nonmutating set { defaults.set(newValue, forKey: Keys.surveyLastActivityAt) }
+    }
+
+    /// Which survey that last activity belonged to, as ``RemoteSurvey/key``
+    /// or the expired-trial survey's id. `nil` until then.
+    public var surveyLastActivityKey: String? {
+        get { defaults.string(forKey: Keys.surveyLastActivityKey) }
+        nonmutating set { defaults.set(newValue, forKey: Keys.surveyLastActivityKey) }
     }
 
     /// The local-calendar day (`yyyy-MM-dd`) the `streaming:daily_active` event

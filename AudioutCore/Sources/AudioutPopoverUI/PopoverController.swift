@@ -1268,7 +1268,10 @@ public final class PopoverController: NSObject {
     // speaker is silent while its row still says Connected) outranks routing-blocked
     // (T-UI, WARNING — audio is dead right now), which outranks the takeover status,
     // which outranks the double-path guard note, which outranks a one-time trial
-    // banner, which outranks the trial pill, which outranks the expired-trial
+    // banner, which outranks a remote survey invite (`RemoteSurvey`, raised only
+    // when nothing above it is up and no thank-you card is owed; the pill comes
+    // back under it once it is answered or declined), which outranks the trial
+    // pill, which outranks the expired-trial
     // survey invite (raised in place of the plain trial-ended note, retired unspent
     // by a limit hit or a licence change), which outranks the one-speaker-limit
     // note (`unregisteredNote`, lowest — a standing condition, never something
@@ -1278,7 +1281,8 @@ public final class PopoverController: NSObject {
     // instant the one above it clears. Each condition keeps its own idempotence-check
     // state var (`captureFailureMessage` / `routingBlockedNeedsDefault` /
     // `takeoverStatus` / `systemAirPlayNoteActive` / `raisedTrialBanner` /
-    // `trialDaysLeft` / `raisedSurveyInvite` / `unregisteredNote`); `applyNoteSlot()` is the one place that
+    // `raisedRemoteSurveyInvite` / `trialDaysLeft` / `raisedSurveyInvite` /
+    // `unregisteredNote`); `applyNoteSlot()` is the one place that
     // resolves precedence and actually pushes to the panel, called by every setter
     // and by the tail of `rebuild()`.
 
@@ -1392,10 +1396,15 @@ public final class PopoverController: NSObject {
 
     /// Session state: the limit was hit during this open, so a trial-ended
     /// note reads the limit text. Cleared on every open and every hide.
-    /// Raising it retires a raised survey invite, unspent, so the limit text
-    /// shows.
+    /// Raising it retires a raised survey invite of either kind, unspent, so
+    /// the limit text shows.
     var limitNoteRaised = false {
-        didSet { if limitNoteRaised { raisedSurveyInvite = nil } }
+        didSet {
+            if limitNoteRaised {
+                raisedSurveyInvite = nil
+                raisedRemoteSurveyInvite = nil
+            }
+        }
     }
 
     /// Opens the purchase page. The host owns the URL (`AppSettings.buyURL`),
@@ -1410,7 +1419,7 @@ public final class PopoverController: NSObject {
     /// `GroupController`. Idempotent: a repeat is a no-op.
     ///
     /// A change retires everything the old licence state raised in this open:
-    /// the limit text, the survey invite (unspent, so not marked done), "Play
+    /// the limit text, either survey invite (unspent, so not marked done), "Play
     /// here" (clicked after a purchase it would cut a legal multi-speaker
     /// selection to one) and the Main Out menu's dimmed scenes.
     public func setUnregisteredNote(_ note: UnregisteredNote?) {
@@ -1418,6 +1427,7 @@ public final class PopoverController: NSObject {
         unregisteredNote = note
         limitNoteRaised = false
         raisedSurveyInvite = nil
+        raisedRemoteSurveyInvite = nil
         clearSwitchOffer()
         if isEffectivelyShown {
             refreshDeviceRows()
@@ -1462,6 +1472,61 @@ public final class PopoverController: NSObject {
     func spendSurveyInvite() {
         raisedSurveyInvite = nil
         onSurveyInviteSpent?()
+        applyNoteSlot()
+    }
+
+    // MARK: Remote survey invite
+
+    /// The survey this install is asked now, or `nil` (the host's
+    /// `RemoteSurvey.Fetcher` decides).
+    public var remoteSurveyInviteProvider: (() -> RemoteSurvey?)?
+    /// The invite went up in the slot: the host starts other surveys' wait.
+    public var onRemoteSurveyInviteShown: ((RemoteSurvey) -> Void)?
+    /// The invite was answered, declined, or closed unanswered on its last
+    /// allowed open: the host marks it handled.
+    public var onRemoteSurveyInviteSpent: ((RemoteSurvey) -> Void)?
+    /// "Answer" was clicked: the host raises the survey card.
+    public var onRemoteSurveyAnswer: ((RemoteSurvey) -> Void)?
+    /// The popover closed with the invite up and nothing clicked: the host
+    /// counts it and returns whether that was the last allowed close (spent
+    /// as declined). `nil` spends on the first close.
+    public var onRemoteSurveyInviteUnanswered: ((RemoteSurvey) -> Bool)?
+    /// Session state: the remote invite raised in this open.
+    var raisedRemoteSurveyInvite: RemoteSurvey?
+    /// Session state: a remote invite went up in this open, so no other
+    /// rises until the next open (`rebuildForOpen`), even once it is spent.
+    private var remoteSurveyInviteRaisedThisOpen = false
+    /// A wanted speaker entered `.failed` (the same edge that sends
+    /// `connection:failed`): the host counts it for survey rules.
+    public var onConnectionFailureCounted: (() -> Void)?
+
+    /// Raise the remote invite once per open, only while no warning, takeover,
+    /// double-path or one-time trial banner note is up, no expired-trial
+    /// invite is raised, the limit text is not showing, and no thank-you card
+    /// is owed or up. It sits above the trial pill.
+    private func refreshRemoteSurveyInvite() {
+        guard raisedRemoteSurveyInvite == nil,
+              !remoteSurveyInviteRaisedThisOpen,
+              raisedSurveyInvite == nil,
+              captureFailureMessage == nil,
+              !routingBlockedNeedsDefault,
+              takeoverStatus == nil,
+              !systemAirPlayNoteActive,
+              raisedTrialBanner == nil,
+              !limitNoteRaised,
+              !thankYouCardRaised,
+              thankYouCardOwedProvider?() != true,
+              isRebuildingForOpen || isEffectivelyShown,
+              let survey = remoteSurveyInviteProvider?() else { return }
+        raisedRemoteSurveyInvite = survey
+        remoteSurveyInviteRaisedThisOpen = true
+        Analytics.captureStructured("survey shown", survey.shownProperties())
+        onRemoteSurveyInviteShown?(survey)
+    }
+
+    func spendRemoteSurveyInvite(_ survey: RemoteSurvey) {
+        raisedRemoteSurveyInvite = nil
+        onRemoteSurveyInviteSpent?(survey)
         applyNoteSlot()
     }
 
@@ -1661,7 +1726,8 @@ public final class PopoverController: NSObject {
     /// behind rows that still read Connected) outranks routing-blocked (T-UI,
     /// WARNING — audio is dead right now), which outranks a takeover status
     /// (T6), which outranks the double-path guard (W3-T3), which outranks a
-    /// one-time trial banner, then the trial pill, then the one-speaker-limit
+    /// one-time trial banner, then a remote survey invite, then the trial pill,
+    /// then the expired-trial survey invite, then the one-speaker-limit
     /// note; none active means no note. `action` is non-nil for routing-blocked
     /// (the "Use <productName>" button), for the takeover strip's
     /// `.needsApproval` (state 1) and `.timedOut` (state 4, "Try Again"), for
@@ -1669,7 +1735,7 @@ public final class PopoverController: NSObject {
     /// Audiout") — the states with an actual remedy a button can offer. Those
     /// same trial states carry a `textAction` ("I have a key"). The survey
     /// invite carries "Answer" as its action and "Not now" as its
-    /// `textAction`. The capture-failure message
+    /// `textAction`, as does the remote survey invite. The capture-failure message
     /// names its own remedy in prose, so it has none.
     private var resolvedSystemAirPlayNote: (text: String?, action: SystemAirPlayNoteBannerView.Action?, textAction: SystemAirPlayNoteBannerView.Action?, severity: SystemAirPlayNoteBannerView.Severity) {
         if let captureFailureMessage {
@@ -1691,6 +1757,23 @@ public final class PopoverController: NSObject {
         }
         if let raisedTrialBanner {
             return (Self.trialBannerText(for: raisedTrialBanner, price: localPrice), trialBuyAction, enterLicenseKeyAction, .info)
+        }
+        if let survey = raisedRemoteSurveyInvite {
+            let answer = SystemAirPlayNoteBannerView.Action(
+                title: "Answer",
+                accessibilityLabel: "Answer a few questions about Audiout",
+                handler: { [weak self] in
+                    self?.spendRemoteSurveyInvite(survey)
+                    self?.onRemoteSurveyAnswer?(survey)
+                })
+            let notNow = SystemAirPlayNoteBannerView.Action(
+                title: "Not now",
+                accessibilityLabel: "Don't ask again",
+                handler: { [weak self] in
+                    Analytics.captureStructured("survey dismissed", survey.dismissedProperties([:]))
+                    self?.spendRemoteSurveyInvite(survey)
+                })
+            return (survey.inviteText, answer, notNow, .question)
         }
         if let trialDaysLeft {
             return (Self.trialPillText(daysLeft: trialDaysLeft), trialBuyAction, enterLicenseKeyAction, .info)
@@ -1877,6 +1960,7 @@ public final class PopoverController: NSObject {
         isRebuildingForOpen = true
         transientCollapsed.removeAll()
         limitNoteRaised = false
+        remoteSurveyInviteRaisedThisOpen = false
         // Every open starts the search story over: an empty AirPlay section
         // reads as "looking" again rather than inheriting a previous session's
         // verdict. Armed BEFORE the rebuild so the first render sees the state.
@@ -2111,6 +2195,7 @@ public final class PopoverController: NSObject {
         // follows, and the one that raises a one-time banner.
         refreshTrialNudge()
         refreshSurveyInvite()
+        refreshRemoteSurveyInvite()
         mountNoteSlot()
         // The device list this rebuild just re-mounted is a fresh scrolling card,
         // and a fresh one starts at height 0. Callers that publish a size get the
@@ -3541,6 +3626,7 @@ public final class PopoverController: NSObject {
                     properties["kind"] = device.kind.rawValue
                     properties["cause"] = String(describing: failure.cause)
                     Analytics.capture("connection:failed", properties)
+                    onConnectionFailureCounted?()
                     if failingSince[device.id] == nil { failingSince[device.id] = Date() }
                 }
                 // A fresh `→ .failed` edge is a NEW episode: its auto-expand wins

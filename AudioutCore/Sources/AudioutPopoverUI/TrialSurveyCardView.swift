@@ -727,7 +727,7 @@ final class SurveyTextView: NSTextView {
 // MARK: - Card chrome
 
 /// Carries the card's drop shadow; the card inside clips to its corners.
-private final class SurveyShadowHostView: NSView {
+final class SurveyShadowHostView: NSView {
     override var wantsUpdateLayer: Bool { true }
 
     override init(frame: NSRect) {
@@ -757,7 +757,7 @@ private final class SurveyShadowHostView: NSView {
 
 /// The card: `panel` fill, a `containerEdge` edge, rounded corners that clip
 /// the progress line.
-private final class SurveyCardChromeView: NSView {
+final class SurveyCardChromeView: NSView {
     override var wantsUpdateLayer: Bool { true }
 
     override init(frame: NSRect) {
@@ -780,7 +780,7 @@ private final class SurveyCardChromeView: NSView {
 }
 
 /// A flat bar in one token colour (the progress track and its fill).
-private final class SurveyColorBarView: NSView {
+final class SurveyColorBarView: NSView {
     private let color: () -> NSColor
 
     init(color: @escaping () -> NSColor) {
@@ -800,11 +800,12 @@ private final class SurveyColorBarView: NSView {
 // MARK: - Tile
 
 /// One answer: an icon well, the label and its number key. A button, so
-/// focus, Space and VoiceOver come from AppKit; the look is drawn here.
+/// focus, Space and VoiceOver come from AppKit; the look is drawn here. With
+/// no symbol there is no well, and the label starts 14 pt from the edge.
 final class SurveyTileButton: NSButton {
     private typealias M = TrialSurveyCardView.Metrics
 
-    let symbolName: String
+    let symbolName: String?
     let keyHint: String
     var isChosen = false {
         didSet {
@@ -817,7 +818,7 @@ final class SurveyTileButton: NSButton {
     }
     private var hoverArea: NSTrackingArea?
 
-    init(title: String, symbolName: String, keyHint: String) {
+    init(title: String, symbolName: String?, keyHint: String) {
         self.symbolName = symbolName
         self.keyHint = keyHint
         super.init(frame: .zero)
@@ -865,18 +866,22 @@ final class SurveyTileButton: NSButton {
         shape.lineWidth = edgeWidth
         shape.stroke()
 
-        let well = NSRect(x: M.tilePaddingLeading, y: (bounds.height - M.iconWellSize) / 2,
-                          width: M.iconWellSize, height: M.iconWellSize)
-        Tokens.Color.well.setFill()
-        NSBezierPath(roundedRect: well, xRadius: Tokens.Layout.Radius.control, yRadius: Tokens.Layout.Radius.control).fill()
-        let glyphColor = isChosen ? Tokens.Color.gold : Tokens.Color.label2
-        if let image = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
-            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: M.tileGlyphSize, weight: .regular)
-                .applying(NSImage.SymbolConfiguration(paletteColors: [glyphColor]))) {
-            let scale = min(M.tileGlyphSize / image.size.width, M.tileGlyphSize / image.size.height)
-            let size = NSSize(width: image.size.width * scale, height: image.size.height * scale)
-            image.draw(in: NSRect(x: well.midX - size.width / 2, y: well.midY - size.height / 2,
-                                  width: size.width, height: size.height))
+        var labelX = M.tilePaddingTrailing
+        if let symbolName {
+            let well = NSRect(x: M.tilePaddingLeading, y: (bounds.height - M.iconWellSize) / 2,
+                              width: M.iconWellSize, height: M.iconWellSize)
+            Tokens.Color.well.setFill()
+            NSBezierPath(roundedRect: well, xRadius: Tokens.Layout.Radius.control, yRadius: Tokens.Layout.Radius.control).fill()
+            let glyphColor = isChosen ? Tokens.Color.gold : Tokens.Color.label2
+            if let image = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
+                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: M.tileGlyphSize, weight: .regular)
+                    .applying(NSImage.SymbolConfiguration(paletteColors: [glyphColor]))) {
+                let scale = min(M.tileGlyphSize / image.size.width, M.tileGlyphSize / image.size.height)
+                let size = NSSize(width: image.size.width * scale, height: image.size.height * scale)
+                image.draw(in: NSRect(x: well.midX - size.width / 2, y: well.midY - size.height / 2,
+                                      width: size.width, height: size.height))
+            }
+            labelX = well.maxX + M.tileGap
         }
 
         let hint = NSAttributedString(string: keyHint, attributes: [
@@ -891,7 +896,6 @@ final class SurveyTileButton: NSButton {
             .font: Tokens.Font.body,
             .foregroundColor: Tokens.Color.label,
         ])
-        let labelX = well.maxX + M.tileGap
         let labelHeight = label.size().height
         label.draw(with: NSRect(x: labelX, y: (bounds.height - labelHeight) / 2,
                                 width: max(0, hintX - M.tileGap - labelX), height: labelHeight),

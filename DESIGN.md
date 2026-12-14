@@ -1183,6 +1183,38 @@ mark is a gold dot with a soft halo. Nothing else moves. Under Reduce Motion
 the ring and dot are drawn finished at once; only colour moves, the dot's
 `ember → gold` bloom and its glow fading up to 0.55 over 300 ms.
 
+**Remote surveys**: a survey set up in PostHog (`RemoteSurvey`) whose rules
+this Mac passes. Its invite is a question banner with the survey's own invite
+text, a gold **Answer** button and a **Not now** link. It takes the note slot
+above the trial pill and below a one-time trial banner and every warning,
+takeover and double-path note, and is not raised while the expired-trial
+invite is up, a thank-you card is owed or showing, or the limit text shows;
+the pill returns once Answer or Not now is clicked. Like the expired-trial
+invite it comes back on later opens until the third close with neither
+clicked, which counts as declined.
+Answer raises `SurveyCardView`: the expired-trial card's ground, card,
+progress line, step slide, appear motion, footer and thank-you step, with one
+question per step in the order the survey's branching gives. With usage
+statistics off, the first question carries one more line under its question
+(and under any subline), "Your answers are sent to Audiout with this Mac's
+random ID.", in `caption` / `label2`. The progress line
+fills by question (step n of m is n/m) and is full on the thank-you step. A
+choice question uses the same answer tiles; a choice with no SF Symbol named
+in the survey has no well, and its label starts 14 pt from the leading edge.
+A rating question is one row of equal-width 44 pt number tiles in the answer
+tile's fill, edge, corner, hover and chosen look, the number centred in
+`body` / `label` (`gold` when chosen); 1–5 sits 8 pt apart, 0–10 4 pt apart,
+with the two end labels 6 pt under the row's ends in `caption` / `label2`. A
+pick moves on after 120 ms, and the number keys pick (0–9 on a 0–10 row). An
+open question is the expired-trial text area and hint; an email question is
+a stock single-line field in `body` with the placeholder "name@example.com"
+and the hint "We’ll email you a link to confirm.", its button enabled only
+for a plausible address. The footer shows **Skip** on an optional question
+and **Not now** otherwise, and the gold button reads **Send** on the survey's
+last question and **Continue** before it. The thank-you step shows the
+survey's own title and line, or "Thanks." and the expired-trial line when it
+sets none; the line wraps, centred.
+
 **Inset cards under a device row**: the first-join alignment note (a `well`
 card with a `containerEdge` edge; one wrapping sentence in `detail` /
 `label2` whose last words, "Align it now.", are the button, set in

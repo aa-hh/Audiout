@@ -133,6 +133,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
             .first?.appendingPathComponent("Audiout/internal")
         if let internalMarker, FileManager.default.fileExists(atPath: internalMarker.path) {
             PostHogSDK.shared.register(["internal": true])
+            postHogAppProperties["internal"] = true
         }
         // `distribution` separates the copies we ship from copies built out of
         // the public repository. The project token is committed (it is a
@@ -144,6 +145,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
         // populations blend.
         let distribution = CodeSignature.teamIdentifier() == Self.officialTeamIdentifier ? "official" : "source"
         PostHogSDK.shared.register(["distribution": distribution])
+        postHogAppProperties["distribution"] = distribution
         Analytics.install(Analytics.Sink(
             capture: { PostHogSDK.shared.capture($0, properties: $1) },
             captureError: { name, properties in
@@ -199,6 +201,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
     /// the expired-trial survey is fetched with the same pair.
     private var postHogProjectToken = ""
     private var postHogHost = ""
+    /// What a `survey sent` posted outside the SDK carries to match the SDK's
+    /// own stamps, so PostHog's test-account filter still sees it: bundle id,
+    /// app version, the GeoIP opt-out, and `internal` / `distribution` as
+    /// registered in `configurePostHog()`.
+    private var postHogAppProperties: [String: any Sendable] = [
+        "$app_namespace": Bundle.main.bundleIdentifier ?? "",
+        "$app_version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "",
+        "$geoip_disable": true,
+    ]
 
     private lazy var localPrice = LocalPrice(settings: settings)
     private lazy var trialSurveyFetcher = ExpiredTrialSurvey.Fetcher(settings: settings) { [weak self] completion in
@@ -206,6 +217,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
         ExpiredTrialSurvey.fetch(host: self.postHogHost, token: self.postHogProjectToken,
                                  surveyID: ExpiredTrialSurvey.surveyID) { survey in
             DispatchQueue.main.async { completion(survey) }
+        }
+    }
+    /// Every remote survey (`RemoteSurvey`), fetched with the same token and
+    /// host; it decides who is asked.
+    private lazy var remoteSurveyFetcher = RemoteSurvey.Fetcher(
+        settings: settings,
+        appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+        expiredTrialInviteAvailable: { [weak self] in self?.trialSurveyFetcher.invite != nil }
+    ) { [weak self] completion in
+        guard let self else { completion(nil); return }
+        RemoteSurvey.fetch(host: self.postHogHost, token: self.postHogProjectToken) { surveys in
+            DispatchQueue.main.async { completion(surveys) }
         }
     }
 
@@ -1349,9 +1372,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
         popoverController.surveyInviteProvider = { [weak self] in self?.trialSurveyFetcher.invite }
         popoverController.onSurveyInviteSpent = { [settings] in
             settings.expiredTrialSurveyDone = true
+            RemoteSurvey.recordActivity(key: ExpiredTrialSurvey.surveyID, settings: settings)
         }
         popoverController.onSurveyInviteUnanswered = { [settings] in
             ExpiredTrialSurvey.recordUnansweredLook(settings: settings)
+        }
+        popoverController.remoteSurveyInviteProvider = { [weak self] in self?.remoteSurveyFetcher.invite }
+        popoverController.onRemoteSurveyInviteShown = { [settings] in
+            RemoteSurvey.recordActivity(key: $0.key, settings: settings)
+        }
+        popoverController.onRemoteSurveyInviteSpent = { [settings] in
+            RemoteSurvey.markHandled(key: $0.key, settings: settings)
+            RemoteSurvey.recordActivity(key: $0.key, settings: settings)
+        }
+        popoverController.onRemoteSurveyInviteUnanswered = { [settings] in
+            RemoteSurvey.recordUnansweredLook(key: $0.key, settings: settings)
+        }
+        popoverController.onConnectionFailureCounted = { [settings] in
+            RemoteSurvey.recordFailure(settings: settings)
         }
         // The trial's own two rungs of the same note slot, above the
         // one-speaker note `applyLicenseState()` drives: a Mac mid-trial is
@@ -1578,6 +1616,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
             groupsContent: { [unowned self] in self.groupsScreenContent() },
             speakersContent: { [unowned self] in self.speakersScreenContent() },
             settingsContent: { [unowned self] in self.makeSettingsRoot() })
+        // `survey sent` with usage statistics off, posted straight to PostHog
+        // under the id the SDK sends this install's events with (its stored
+        // distinct id, readable while opted out).
+        surface.surveyDirectTarget = { [weak self] in
+            guard let self, analyticsAvailable, let host = URL(string: postHogHost) else { return nil }
+            return RemoteSurvey.DirectTarget(host: host, token: postHogProjectToken,
+                                             distinctID: PostHogSDK.shared.getDistinctId(),
+                                             appProperties: postHogAppProperties)
+        }
         // The Scenes and Speakers content skips its rebuild while hidden (B8) and has no
         // window of its own to ask about visibility any more, so the surface
         // tells it which screen the user is looking at.
@@ -3108,6 +3155,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
             Analytics.setConsent(settings.telemetryEnabled)
         }
         trialSurveyFetcher.refresh(analyticsAvailable: analyticsAvailable)
+        remoteSurveyFetcher.refresh(analyticsAvailable: analyticsAvailable)
     }
 
     /// A trial running out by the clock changes nothing stored, so a one-shot
@@ -3583,7 +3631,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
             if ExpiredTrialSurvey.countStreamingDay(settings: settings) {
                 trialSurveyFetcher.refresh(analyticsAvailable: analyticsAvailable)
             }
+            RemoteSurvey.recordStreamingDay(settings: settings)
         }
+        remoteSurveyFetcher.refresh(analyticsAvailable: analyticsAvailable)
         // Keep the Scenes and Speakers screens in lockstep with the same
         // snapshot. Nil until either tab has been visited, and its own hidden-means-idle gate drops
         // the rebuild whenever the user is looking at another screen — so a

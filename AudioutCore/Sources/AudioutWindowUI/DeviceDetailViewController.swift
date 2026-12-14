@@ -183,7 +183,7 @@ public final class DeviceDetailViewController: NSViewController {
     /// forever — a set the backend drops (an id it no longer knows, because the
     /// device vanished mid-drag) would leave this pane showing a shaped curve
     /// for the rest of the session while the audio and every snapshot stayed
-    /// flat.
+    /// flat. `refreshUI` also drops the entry when the shown speaker is not live.
     private var eqEdits: [String: (eq: DeviceEQ, awaitingEcho: Bool)] = [:]
 
     /// Kept alive across a picker session so it can be dismissed/replaced;
@@ -585,8 +585,12 @@ public final class DeviceDetailViewController: NSViewController {
         // yanks the slider out from under the pointer. A committed entry is
         // released here, the instant a snapshot actually matches it — never
         // synchronously at commit, or events already queued from mid-drag
-        // would land afterward and replay the drag on the knob.
-        if let entry = eqEdits[device.id], entry.awaitingEcho, device.eq == entry.eq {
+        // would land afterward and replay the drag on the knob. An entry for a
+        // speaker that is no longer live is dropped, because its commit is
+        // refused and nothing would ever release it.
+        if shownRecord?.liveDevice == nil {
+            eqEdits[device.id] = nil
+        } else if let entry = eqEdits[device.id], entry.awaitingEcho, device.eq == entry.eq {
             eqEdits[device.id] = nil
         }
         // An away speaker keeps its editor: the tone is stored per speaker and

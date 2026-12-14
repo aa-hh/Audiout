@@ -43,4 +43,56 @@ final class BTHardwareVolumeTests: XCTestCase {
     func testNoPendingWriteIsNeverEcho() {
         XCTAssertFalse(BTHardwareVolume.isEcho(lastWrite: nil, now: now, readBack: 0.50))
     }
+
+    /// Defect: a device that quantizes the scalar reads our own write back at a
+    /// different level than we asked for, so the memo must hold the read-back or
+    /// the echo is reported as a user gesture. Turns red when `setVolume`
+    /// memoises the requested level instead of the hardware's read-back.
+    func testSystemOutputQuantizedReadBackOfOwnWriteIsNotExternal() {
+        let box = QuantizingDeviceBox()
+        let hal = SystemOutputVolume.HAL(
+            defaultOutputDevice: { 42 },
+            readVolume: { _ in SystemOutputVolume.volumeInt(fromScalar: box.scalar) },
+            readMuted: { _ in nil },
+            writeVolume: { volume, _ in
+                box.scalar = (Float(volume) / 100 * 16).rounded() / 16
+                return true
+            },
+            writeMuted: { _, _ in true })
+        let sut = SystemOutputVolume(hal: hal)
+        sut.onExternalChange = { volume, _, _ in
+            if let volume { box.recordReported(volume) }
+        }
+
+        sut.setVolume(33, resolvingTarget: { nil }, didWrite: nil)
+        sut._handleDeviceChangeForTesting()
+        XCTAssertEqual(box.reported, [])
+
+        box.scalar = 0.75
+        sut._handleDeviceChangeForTesting()
+        XCTAssertEqual(box.reported, [75])
+    }
+}
+
+/// Stand-in for an output that stores the volume scalar on a 1/16 grid, plus the
+/// volumes `onExternalChange` reported.
+private final class QuantizingDeviceBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _scalar: Float = 0.5
+    private var _reported: [Int] = []
+
+    var scalar: Float {
+        get { lock.lock(); defer { lock.unlock() }; return _scalar }
+        set { lock.lock(); defer { lock.unlock() }; _scalar = newValue }
+    }
+
+    var reported: [Int] {
+        lock.lock(); defer { lock.unlock() }
+        return _reported
+    }
+
+    func recordReported(_ volume: Int) {
+        lock.lock(); defer { lock.unlock() }
+        _reported.append(volume)
+    }
 }

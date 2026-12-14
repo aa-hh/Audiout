@@ -164,6 +164,26 @@ public final class SystemOutputVolume: SystemVolumeControlling, @unchecked Senda
 
     // MARK: State
 
+    /// The five HAL operations the write and change-handling paths use,
+    /// injectable so echo suppression is testable with no hardware. Listener
+    /// registration is not part of it.
+    struct HAL {
+        var defaultOutputDevice: () -> AudioObjectID
+        var readVolume: (AudioObjectID) -> Int?
+        var readMuted: (AudioObjectID) -> Bool?
+        var writeVolume: (Int, AudioObjectID) -> Bool
+        var writeMuted: (Bool, AudioObjectID) -> Bool
+
+        static let live = HAL(
+            defaultOutputDevice: SystemOutputVolume.currentDefaultOutputDevice,
+            readVolume: SystemOutputVolume.readVolume,
+            readMuted: SystemOutputVolume.readMuted,
+            writeVolume: SystemOutputVolume.writeVolume,
+            writeMuted: SystemOutputVolume.writeMuted)
+    }
+
+    private let hal: HAL
+
     /// Serial queue owning every mutable field below, and the queue the HAL
     /// dispatches listener blocks onto.
     private let queue = DispatchQueue(label: "com.audiout.system-output-volume")
@@ -189,7 +209,10 @@ public final class SystemOutputVolume: SystemVolumeControlling, @unchecked Senda
     private var defaultDeviceBlock: AudioObjectPropertyListenerBlock?
 
     /// The volume/mute this object believes are already in force *and already
-    /// known to the caller* — updated both when we write and when we report.
+    /// known to the caller*. After a volume write ``lastKnownVolume`` is the
+    /// hardware's read-back of that write. After a mute write ``lastKnownMuted`` is
+    /// the requested value when the write succeeds and the hardware's read when it
+    /// fails. After a report each holds the reported value.
     /// A notification matching these is not news and is dropped. See
     /// ``handleDeviceChangeLocked()``.
     private var lastKnownVolume: Int?
@@ -214,7 +237,9 @@ public final class SystemOutputVolume: SystemVolumeControlling, @unchecked Senda
         }
     }
 
-    public init() {}
+    public init() { self.hal = HAL.live }
+
+    init(hal: HAL) { self.hal = hal }
 
     deinit {
         // Best-effort teardown for a caller who dropped us without `stop()`.
@@ -354,15 +379,15 @@ public final class SystemOutputVolume: SystemVolumeControlling, @unchecked Senda
     // MARK: Reads
 
     public func currentVolume() -> Int? {
-        let deviceID = Self.currentDefaultOutputDevice()
+        let deviceID = hal.defaultOutputDevice()
         guard deviceID != AudioObjectID(kAudioObjectUnknown) else { return nil }
-        return Self.readVolume(deviceID)
+        return hal.readVolume(deviceID)
     }
 
     public func currentMuted() -> Bool? {
-        let deviceID = Self.currentDefaultOutputDevice()
+        let deviceID = hal.defaultOutputDevice()
         guard deviceID != AudioObjectID(kAudioObjectUnknown) else { return nil }
-        return Self.readMuted(deviceID)
+        return hal.readMuted(deviceID)
     }
 
     /// Read order (mirrored exactly by ``writeVolume(_:to:)``): main element →
@@ -435,24 +460,21 @@ public final class SystemOutputVolume: SystemVolumeControlling, @unchecked Senda
         let clamped = volume.clampedToVolume
         queue.async {
             let target = resolvingTarget()
-            let currentDefault = Self.currentDefaultOutputDevice()
+            let currentDefault = self.hal.defaultOutputDevice()
             let deviceID = target ?? currentDefault
             guard deviceID != AudioObjectID(kAudioObjectUnknown) else {
                 didWrite?(false)
                 return
             }
             let isDefaultDevice = deviceID == currentDefault
-            // Record the intended value before writing: the notifications this
-            // write provokes are dispatched to this same serial queue, so they
-            // cannot be observed before `lastKnownVolume` is in place.
-            if isDefaultDevice { self.lastKnownVolume = clamped }
-            let wrote = Self.writeVolume(clamped, to: deviceID)
-            if isDefaultDevice, !wrote {
-                // Nothing was written (read-only/absent control), so the system is
-                // NOT at `clamped`. Re-seed from the hardware — leaving the wishful
-                // value here would make us mistake a later genuine external change
-                // *to that value* for an echo and swallow it.
-                self.lastKnownVolume = Self.readVolume(deviceID)
+            let wrote = self.hal.writeVolume(clamped, deviceID)
+            if isDefaultDevice {
+                // The memo holds what the hardware holds, not what was asked: a
+                // device may quantize the scalar, and its echo would otherwise
+                // read as an external change. A failed write is covered by the
+                // same read. Still on `queue`, so this is in place before any
+                // notification the write provoked.
+                self.lastKnownVolume = self.hal.readVolume(deviceID) ?? (wrote ? clamped : nil)
             }
             // Still on `queue`, so this lands before any notification the write
             // provoked — a caller memoising on success can't be overtaken by the
@@ -464,14 +486,14 @@ public final class SystemOutputVolume: SystemVolumeControlling, @unchecked Senda
     public func setMuted(_ muted: Bool, resolvingTarget: @escaping @Sendable () -> AudioObjectID?) {
         queue.async {
             let target = resolvingTarget()
-            let currentDefault = Self.currentDefaultOutputDevice()
+            let currentDefault = self.hal.defaultOutputDevice()
             let deviceID = target ?? currentDefault
             guard deviceID != AudioObjectID(kAudioObjectUnknown) else { return }
             let isDefaultDevice = deviceID == currentDefault
             if isDefaultDevice { self.lastKnownMuted = muted }
-            let wrote = Self.writeMuted(muted, to: deviceID)
+            let wrote = self.hal.writeMuted(muted, deviceID)
             if isDefaultDevice, !wrote {
-                self.lastKnownMuted = Self.readMuted(deviceID)
+                self.lastKnownMuted = self.hal.readMuted(deviceID)
             }
         }
     }
@@ -519,7 +541,7 @@ public final class SystemOutputVolume: SystemVolumeControlling, @unchecked Senda
             installDefaultDeviceListenerLocked()
             // `report: false` — starting up is not a change; the caller reads the
             // initial state with `currentVolume()`/`currentMuted()`.
-            retargetLocked(to: Self.currentDefaultOutputDevice(), report: false)
+            retargetLocked(to: hal.defaultOutputDevice(), report: false)
         }
     }
 
@@ -561,8 +583,8 @@ public final class SystemOutputVolume: SystemVolumeControlling, @unchecked Senda
         // Seed from the new device before any of its notifications can land, so the
         // first genuine change is measured against *its* state and not the old
         // device's.
-        lastKnownVolume = Self.readVolume(deviceID)
-        lastKnownMuted = Self.readMuted(deviceID)
+        lastKnownVolume = hal.readVolume(deviceID)
+        lastKnownMuted = hal.readMuted(deviceID)
         if report { fire(volume: lastKnownVolume, muted: lastKnownMuted, defaultDeviceChanged: true) }
     }
 
@@ -632,7 +654,7 @@ public final class SystemOutputVolume: SystemVolumeControlling, @unchecked Senda
             guard let self, self.isStarted else { return }
             // A different device is in force now — re-point the volume/mute
             // listeners at it and report its state (`report: true`).
-            self.retargetLocked(to: Self.currentDefaultOutputDevice(), report: true)
+            self.retargetLocked(to: self.hal.defaultOutputDevice(), report: true)
         }
         var address = Self.defaultOutputDeviceAddress
         let err = AudioObjectAddPropertyListenerBlock(
@@ -691,6 +713,12 @@ public final class SystemOutputVolume: SystemVolumeControlling, @unchecked Senda
         lastKnownVolume = volume
         lastKnownMuted = muted
         fire(volume: volume, muted: muted, defaultDeviceChanged: false)
+    }
+
+    /// Runs the device-change handler as a HAL notification would, on `queue`,
+    /// behind any queued write. Tests only.
+    internal func _handleDeviceChangeForTesting() {
+        queue.sync { handleDeviceChangeLocked() }
     }
 
     /// Snapshot the callback under the lock but invoke it *outside* — a handler

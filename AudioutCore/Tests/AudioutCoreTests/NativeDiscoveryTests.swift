@@ -95,9 +95,11 @@ import AirPlayEngine
     private func makeDiscovery(
         browser: FakeBrowser,
         localHostname: String? = NativeDiscovery.systemLocalHostname(),
+        localComputerName: String? = nil,
         delayClock: @escaping NativeBackend.DelayClock = { _, queue, work in queue.async(execute: work) }
     ) -> NativeDiscovery {
         NativeDiscovery(browser: browser, localHostname: localHostname,
+                        localComputerName: localComputerName,
                         removeGrace: NativeDiscovery.defaultRemoveGrace, delayClock: delayClock)
     }
 
@@ -144,6 +146,39 @@ import AirPlayEngine
                 "only the non-self host surfaced; the self receiver produced no event")
         #expect(discovery.devices.map(\.id) == ["AA:BB:CC:DD:EE:07"],
                 "the self receiver never entered the known set either")
+    }
+
+    /// The production browser reports the Bonjour instance name in `hostname`, so
+    /// the only self match it can produce is the instance name equalling this
+    /// Mac's computer name (the `_raop._tcp` form carries a `<12 hex>@` prefix).
+    /// Turns red if `handleResolve` stops dropping a service whose instance name
+    /// is this Mac's computer name. Similar names ("... (2)") still surface.
+    @Test func selfComputerNameServicesAreNeverSurfaced() {
+        let browser = FakeBrowser()
+        let discovery = makeDiscovery(browser: browser, localHostname: "janes-macbook-pro.local",
+                                      localComputerName: "Jane's MacBook Pro")
+        let events = EventCollector()
+        discovery.onEvent = { events.append($0) }
+        discovery.start()
+
+        browser.resolve(airplayService(id: "AB:CD:EF:01:23:45", name: "Jane's MacBook Pro",
+                                       features: ap2Features))
+        browser.resolve(raopService(id: "AB:CD:EF:01:23:45",
+                                    name: "ABCDEF012345@Jane's MacBook Pro"))
+        browser.resolve(airplayService(id: "AA:BB:CC:DD:EE:07", name: "Living Room",
+                                       features: ap2Features))
+        browser.resolve(airplayService(id: "AA:BB:CC:DD:EE:08", name: "Jane's MacBook Pro (2)",
+                                       features: ap2Features))
+
+        let received = events.wait(count: 2)
+        let ids: [String] = received.compactMap {
+            if case .appeared(let device) = $0 { return device.id }
+            return nil
+        }
+        #expect(ids == ["AA:BB:CC:DD:EE:07", "AA:BB:CC:DD:EE:08"],
+                "only the two other speakers appeared; this Mac's receiver produced no event")
+        #expect(events.count(afterDraining: discovery) == 2)
+        #expect(discovery.devices.map(\.id) == ["AA:BB:CC:DD:EE:07", "AA:BB:CC:DD:EE:08"])
     }
 
     /// An `_airplay._tcp` resolve with valid AP2 feature bits appears as an

@@ -47,7 +47,7 @@ jobs:
   suite:
     runs-on: macos-26
     timeout-minutes: 60
-    name: suite (shard ${{ matrix.shard }})
+    name: suite (shards ${{ matrix.label }})
     strategy:
       fail-fast: false
       matrix:
@@ -60,7 +60,15 @@ jobs:
         # half of the rest plus three main-actor suites moved in to balance
         # it. Shard 3 is the serialized chains. Shard 4 is everything else,
         # via `--skip`, so a new suite file needs no edit here.
-        shard: [1, 2, 3, 4]
+        #
+        # Two machines, each running two shards one after the other, every
+        # shard still its own `swift test` process. GitHub runs only a few Mac
+        # jobs at a time for the whole account, and four machines per PR left
+        # a busy hour's PRs queued for an hour (2026-12-14). Paired by recent
+        # run times: 1 and 3, 2 and 4.
+        include:
+          - { index: 1, shards: "1 3", label: "1+3" }
+          - { index: 2, shards: "2 4", label: "2+4" }
     steps:
       - uses: actions/checkout@v4
 
@@ -90,18 +98,27 @@ jobs:
           echo "in -help: $(swiftc -help | grep -c file-hashing || true)"
           echo "in -help-hidden: $(swiftc -help-hidden | grep -c file-hashing || true)"
 
+      # Every shard runs even when an earlier one failed, so one run reports
+      # all failures; the second reuses the first's build.
       - name: AudioutCore suite
-        run: bash scripts/run-tests.sh --shard ${{ matrix.shard }} --disable-index-store -Xswiftc -enable-incremental-file-hashing -Xswiftc -driver-show-incremental
+        run: |
+          status=0
+          for shard in ${{ matrix.shards }}; do
+            echo "::group::shard $shard"
+            bash scripts/run-tests.sh --shard "$shard" --disable-index-store -Xswiftc -enable-incremental-file-hashing -Xswiftc -driver-show-incremental || status=1
+            echo "::endgroup::"
+          done
+          exit $status
 
       - name: Upload crash reports
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: crash-reports-shard-${{ matrix.shard }}
+          name: crash-reports-machine-${{ matrix.index }}
           path: /Users/runner/Library/Logs/DiagnosticReports/*.ips
           if-no-files-found: ignore
 
-      # One saver, so four shards do not race on one key.
+      # One saver, so the two machines do not race on one key.
       - name: Save SwiftPM build caches
         # !cancelled(): the build products are valid whether or not a test
         # failed, and a cache that saves only on green never warms up.

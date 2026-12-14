@@ -120,11 +120,16 @@ public final class AboutViewController: NSViewController {
     /// can find it rather than only in a privacy policy on a website.
     static let privacyText = """
     Discovery, routing, volume, and playback stay entirely on your network — \
-    none of it touches a server, even offline. Audiout’s only outside \
-    connections are about your licence and updates: a check of your key, a \
-    once-per-launch check-in (your key, a random per-Mac id, and the app \
-    version — nothing else), and the update check when one runs. A build \
-    compiled from source makes none of these.
+    none of it touches a server, even offline. Audiout’s outside connections \
+    are these. Licence: a check of your key, and a check-in at launch that \
+    sends your key, a random per-Mac id, a one-way hash of this Mac’s hardware \
+    id, and the app version; starting a free trial sends the same id and hash \
+    with the trial’s start date. Updates: the update check when one runs. \
+    Usage statistics and crash reports: on by default during the free trial, \
+    asked once on a paid copy, and off at any time in Settings › General. \
+    Audiout also fetches the current price and a small settings file; those \
+    requests send no data. A copy built from source has no licence server or \
+    updater, so it makes no licence, update or price request.
     """
 
     /// Built from ``AboutLinks/supportEmail`` so the address lives in one place.

@@ -1449,7 +1449,7 @@ extension SerializedSharedState {
                 runningAppsProvider: { [] })
             let surface = AppSurfaceController(
                 popoverController: popover,
-                settings: AppSettings(defaults: isolatedDefaults),
+                settings: AppSettings(defaults: isolatedDefaults, licenseServerURL: Self.server),
                 groupsContent: {
                     let vc = NSViewController()
                     vc.view = NSView(frame: NSRect(x: 0, y: 0, width: SurfaceLayout.width, height: 464))
@@ -1462,6 +1462,8 @@ extension SerializedSharedState {
             surface.shell.test_isPanelVisibleOverride = true
             return (surface, popover)
         }
+
+        private static let server = URL(string: "https://license.example.com")!
 
         private func presentCard(_ surface: AppSurfaceController, _ popover: PopoverController) -> TrialSurveyCardView? {
             popover.onSurveyAnswer?(ExpiredTrialSurveyFixture.survey)
@@ -1578,6 +1580,154 @@ extension SerializedSharedState {
             #expect(unanswered == 0)
             surface.performClose()
             #expect(unanswered == 1)
+        }
+
+        // MARK: Remote survey card
+
+        private func presentRemoteCard(_ surface: AppSurfaceController,
+                                       _ popover: PopoverController) -> SurveyCardView? {
+            popover.onRemoteSurveyAnswer?(RemoteSurveyFixture.nps)
+            return surface.test_remoteSurveyCard
+        }
+
+        /// Answers the fixture's two rating rows with 9 and 4 and skips both
+        /// open questions, leaving the card on the email step.
+        private func walkToEmail(_ card: SurveyCardView) {
+            card.test_pick(9)
+            card.test_pick(3)
+            card.test_skip()
+            card.test_skip()
+        }
+
+        /// Red if a rating pick stopped moving on, the rating went to PostHog as
+        /// anything but its number as a string, the last question's primary
+        /// stopped reading Send, `survey sent` went out more than once, or Done
+        /// left the card up.
+        @Test func npsSurveyWalksFiveStepsAndSendsOnce() throws {
+            let (surface, popover) = makeSurface()
+            let card = try #require(presentRemoteCard(surface, popover))
+            var requests: [URLRequest] = []
+            surface.surveyEmailSend = { request, done in requests.append(request); done(202) }
+            let seen = StructuredEvents.recording {
+                card.test_pick(9)
+                card.test_pick(3)
+                #expect(card.test_index == 2)
+                #expect(card.test_progressFraction == 3.0 / 5)
+                card.test_textView?.string = "Drops"
+                card.test_primary()
+                card.test_skip()
+                #expect(card.test_index == 4)
+                #expect(card.test_primaryTitle == "Send")
+                card.test_skip()
+                card.test_done()
+            }
+            #expect(seen.names() == ["survey sent"])
+            let props = try #require(seen.all.first?.1)
+            #expect(props["$survey_response_q1"] as? String == "9")
+            #expect(props["$survey_response_q2"] as? String == "4")
+            #expect(props["$survey_response_q3"] as? String == "Drops")
+            #expect(requests.isEmpty)
+            #expect(surface.test_remoteSurveyCard == nil)
+        }
+
+        /// Red if a typed address stopped reaching `surveyEmailSend` as one
+        /// subscribe request, or reached PostHog as anything but `provided`.
+        @Test func emailGoesToTheServerAndNeverToPostHog() throws {
+            let (surface, popover) = makeSurface()
+            let card = try #require(presentRemoteCard(surface, popover))
+            var requests: [URLRequest] = []
+            surface.surveyEmailSend = { request, done in requests.append(request); done(202) }
+            walkToEmail(card)
+            let seen = StructuredEvents.recording {
+                card.test_typeEmail("  pat@example.com ")
+                card.test_primary()
+            }
+            #expect(seen.names() == ["survey sent"])
+            let props = try #require(seen.all.first?.1)
+            #expect(props["$survey_response_q5"] as? String == "provided")
+            #expect(!String(describing: props).contains("pat@example.com"))
+            #expect(requests.count == 1)
+            #expect(requests.first?.url == Self.server.appending(path: "v1/updates/subscribe"))
+            let body = try #require(requests.first?.httpBody.flatMap { String(data: $0, encoding: .utf8) })
+            #expect(body.contains("pat@example.com"))
+        }
+
+        /// Red if Skip on the email step still posted to the licence server or
+        /// sent an email response to PostHog.
+        @Test func skippedEmailSendsNoRequest() throws {
+            let (surface, popover) = makeSurface()
+            let card = try #require(presentRemoteCard(surface, popover))
+            var requests: [URLRequest] = []
+            surface.surveyEmailSend = { request, done in requests.append(request); done(202) }
+            let seen = StructuredEvents.recording {
+                walkToEmail(card)
+                card.test_skip()
+            }
+            #expect(seen.names() == ["survey sent"])
+            #expect(seen.all.first?.1["$survey_response_q5"] == nil)
+            #expect(requests.isEmpty)
+        }
+
+        /// Red if the email step's Send stopped waiting for a plausible
+        /// address: a half-typed one would end the survey.
+        @Test func invalidEmailKeepsSendDisabled() throws {
+            let (surface, popover) = makeSurface()
+            let card = try #require(presentRemoteCard(surface, popover))
+            walkToEmail(card)
+            card.test_typeEmail("pat@example")
+            #expect(!card.test_primaryEnabled)
+            let seen = StructuredEvents.recording { card.test_primary() }
+            #expect(seen.names().isEmpty)
+            #expect(card.test_index == 4)
+            card.test_typeEmail("pat@example.com")
+            #expect(card.test_primaryEnabled)
+        }
+
+        /// Red if the 0–10 row stopped drawing 0 through 10, its 0 key stopped
+        /// answering 0, or a 1–5 row took a key outside its own numbers.
+        @Test func zeroToTenRowAnswersToItsKeys() throws {
+            let (surface, popover) = makeSurface()
+            let card = try #require(presentRemoteCard(surface, popover))
+            #expect(card.test_ratingValues == Array(0...10))
+            card.test_pressKey("0")
+            #expect(card.answers[0] == .rating(0))
+            #expect(card.test_ratingValues == Array(1...5))
+            card.test_pressKey("0")
+            #expect(card.test_index == 1)
+            card.test_pressKey("5")
+            #expect(card.answers[1] == .rating(5))
+        }
+
+        /// Red if Back stopped clearing the answer of the step it returns to,
+        /// which would send an answer the user went back to change.
+        @Test func backClearsBothSteps() throws {
+            let (surface, popover) = makeSurface()
+            let card = try #require(presentRemoteCard(surface, popover))
+            card.test_pick(9)
+            card.test_pick(3)
+            card.test_back()
+            #expect(card.test_index == 1)
+            #expect(card.answers == [0: .rating(9)])
+            card.test_back()
+            #expect(card.test_index == 0)
+            #expect(card.answers.isEmpty)
+        }
+
+        /// Red if Escape on the remote card closed the surface, kept the card,
+        /// or reported the dismissal without the answer already given.
+        @Test func escapeReportsAPartialDismissal() throws {
+            let (surface, popover) = makeSurface()
+            var closes = 0
+            surface.onClose = { closes += 1 }
+            let card = try #require(presentRemoteCard(surface, popover))
+            card.test_pick(9)
+            let seen = StructuredEvents.recording { surface.shell.test_panel?.cancelOperation(nil) }
+            #expect(closes == 0)
+            #expect(surface.test_remoteSurveyCard == nil)
+            #expect(seen.names() == ["survey dismissed"])
+            let props = try #require(seen.all.first?.1)
+            #expect(props["$survey_partially_completed"] as? Bool == true)
+            #expect(props["$survey_response_q1"] as? String == "9")
         }
     }
 

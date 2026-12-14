@@ -5067,6 +5067,130 @@ extension SerializedSharedState {
             #expect(invite.spentCalls == 0)
         }
 
+        // MARK: Remote survey invite
+
+        /// Wires a remote invite whose handled flag behaves like the host's.
+        @MainActor private final class RemoteInvite {
+            var owed = true
+            var shownCalls = 0
+            var spentCalls = 0
+            var answered: [RemoteSurvey] = []
+            /// The unanswered close the host counts as the last; `nil` leaves it unwired.
+            var lastLook: Int?
+            var unansweredCalls = 0
+            func wire(_ popover: PopoverController) {
+                popover.remoteSurveyInviteProvider = { [unowned self] in owed ? RemoteSurveyFixture.nps : nil }
+                popover.onRemoteSurveyInviteShown = { [unowned self] _ in shownCalls += 1 }
+                popover.onRemoteSurveyInviteSpent = { [unowned self] _ in spentCalls += 1; owed = false }
+                popover.onRemoteSurveyAnswer = { [unowned self] in answered.append($0) }
+                if let lastLook {
+                    popover.onRemoteSurveyInviteUnanswered = { [unowned self] _ in
+                        unansweredCalls += 1
+                        return unansweredCalls >= lastLook
+                    }
+                }
+            }
+        }
+
+        /// Red if the remote invite's rung moved below the trial pill, it
+        /// reported itself shown twice in one open, Answer stopped handing it
+        /// to the host, or the pill did not come back after Answer.
+        @Test func remoteInviteTakesTheSlotAboveTheTrialPill() {
+            let (popover, _) = makePopover()
+            let remote = RemoteInvite()
+            remote.wire(popover)
+            popover.trialStateProvider = {
+                .active(daysLeft: 9, expiresAt: Date(timeIntervalSinceNow: 9 * 86_400), registered: true)
+            }
+            let seen = StructuredEvents.recording {
+                popover.test_simulateOpen()
+                popover.rebuild()
+            }
+            #expect(popover.test_systemAirPlayNoteText == RemoteSurveyFixture.nps.inviteText)
+            #expect(popover.test_systemAirPlayNoteHasActionButton)
+            #expect(popover.test_systemAirPlayNoteHasTextAction)
+            #expect(seen.names() == ["survey shown"])
+            #expect(remote.shownCalls == 1)
+            popover.test_tapSystemAirPlayNoteAction()
+            #expect(remote.answered == [RemoteSurveyFixture.nps])
+            #expect(remote.spentCalls == 1)
+            #expect(popover.test_systemAirPlayNoteText == PopoverController.trialPillText(daysLeft: 9))
+        }
+
+        /// Red if `refreshRemoteSurveyInvite` stops checking
+        /// `raisedSurveyInvite`: the remote invite would cover the
+        /// expired-trial invite and both would report shown.
+        @Test func remoteInviteYieldsToTheExpiredTrialInvite() {
+            let invite = Invite()
+            let remote = RemoteInvite()
+            let popover = trialEndedPopover(invite: invite)
+            remote.wire(popover)
+            let seen = StructuredEvents.recording { popover.test_simulateOpen() }
+            #expect(popover.test_systemAirPlayNoteText == PopoverController.surveyInviteText)
+            #expect(seen.names() == ["survey shown"])
+            #expect(remote.shownCalls == 0)
+            #expect(invite.spentCalls == 0)
+        }
+
+        /// Red if the remote invite's Not now stopped sending `survey
+        /// dismissed` for its own survey, stopped marking it handled, went
+        /// through the unanswered-close count, or left the invite in the slot.
+        @Test func remoteInviteNotNowSpendsAndReportsDismissed() {
+            let (popover, _) = makePopover()
+            let remote = RemoteInvite()
+            remote.lastLook = 3
+            remote.wire(popover)
+            popover.test_simulateOpen()
+            let seen = StructuredEvents.recording { popover.test_tapSystemAirPlayNoteTextAction() }
+            #expect(seen.names() == ["survey dismissed"])
+            #expect(seen.all.first?.1["$survey_id"] as? String == RemoteSurveyFixture.id)
+            #expect(seen.all.first?.1["$survey_partially_completed"] as? Bool == false)
+            #expect(remote.spentCalls == 1)
+            #expect(remote.unansweredCalls == 0)
+            #expect(popover.test_systemAirPlayNoteText == nil)
+        }
+
+        /// Red if a close before the host's last allowed one spends the remote
+        /// invite or sends `survey dismissed`, the invite stops coming back on
+        /// the next open, or the last close stops counting as a decline.
+        @Test func remoteInviteReturnsUntilTheLastUnansweredClose() {
+            let (popover, _) = makePopover()
+            let remote = RemoteInvite()
+            remote.lastLook = 2
+            remote.wire(popover)
+            popover.test_simulateOpen()
+            let first = StructuredEvents.recording { popover.surfaceDidHide(closed: true) }
+            #expect(first.names().isEmpty)
+            #expect(remote.spentCalls == 0)
+            let reopened = StructuredEvents.recording { popover.test_simulateOpen() }
+            #expect(reopened.names() == ["survey shown"])
+            #expect(popover.test_systemAirPlayNoteText == RemoteSurveyFixture.nps.inviteText)
+            let last = StructuredEvents.recording { popover.surfaceDidHide(closed: true) }
+            #expect(last.names() == ["survey dismissed"])
+            #expect(remote.spentCalls == 1)
+            #expect(remote.unansweredCalls == 2)
+            popover.test_simulateOpen()
+            #expect(popover.test_systemAirPlayNoteText == nil)
+        }
+
+        /// Red if `onConnectionFailureCounted` moves off the gated
+        /// `connection:failed` edge: a repeated `.failed` report would count
+        /// twice, or a speaker nobody asked for would count at all.
+        @Test func wantedSpeakerFailureIsCountedOnce() {
+            let (popover, controller) = makePopover()
+            var counted = 0
+            popover.onConnectionFailureCounted = { counted += 1 }
+            _ = controller.setDeviceSelected("office", true)
+            func fleet(_ state: ConnectionState) -> [Device] {
+                [Device(id: "local-mac", name: "This Mac", kind: .localMac, isLocalDevice: true),
+                 Device(id: "office", name: "Office", kind: .homePod, connectionState: state),
+                 Device(id: "kitchen", name: "Kitchen", kind: .homePod, connectionState: state)]
+            }
+            popover.update(devices: fleet(.failed(ConnectionFailure(cause: .timedOut))))
+            popover.update(devices: fleet(.failed(ConnectionFailure(cause: .vanished))))
+            #expect(counted == 1)
+        }
+
         /// Red if "Play here" left two speakers selected (the limit
         /// would then be broken by its own offer) or stopped reporting its use.
         @Test func theSwitchOfferLeavesOnlyTheClickedSpeaker() {

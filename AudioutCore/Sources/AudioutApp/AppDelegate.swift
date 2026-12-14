@@ -208,6 +208,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
             DispatchQueue.main.async { completion(survey) }
         }
     }
+    /// Every remote survey (`RemoteSurvey`), fetched with the same token and
+    /// host; it decides who is asked.
+    private lazy var remoteSurveyFetcher = RemoteSurvey.Fetcher(
+        settings: settings,
+        appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+    ) { [weak self] completion in
+        guard let self else { completion(nil); return }
+        RemoteSurvey.fetch(host: self.postHogHost, token: self.postHogProjectToken) { surveys in
+            DispatchQueue.main.async { completion(surveys) }
+        }
+    }
 
     /// Owns the status item's `.button` (SPEC §9 / brief §4 — customize ONLY
     /// via `.button`, never the deprecated `.view`/`.title`/`.image`).
@@ -1349,9 +1360,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
         popoverController.surveyInviteProvider = { [weak self] in self?.trialSurveyFetcher.invite }
         popoverController.onSurveyInviteSpent = { [settings] in
             settings.expiredTrialSurveyDone = true
+            RemoteSurvey.recordActivity(key: ExpiredTrialSurvey.surveyID, settings: settings)
         }
         popoverController.onSurveyInviteUnanswered = { [settings] in
             ExpiredTrialSurvey.recordUnansweredLook(settings: settings)
+        }
+        popoverController.remoteSurveyInviteProvider = { [weak self] in self?.remoteSurveyFetcher.invite }
+        popoverController.onRemoteSurveyInviteShown = { [settings] in
+            RemoteSurvey.recordActivity(key: $0.key, settings: settings)
+        }
+        popoverController.onRemoteSurveyInviteSpent = { [settings] in
+            RemoteSurvey.markHandled(key: $0.key, settings: settings)
+            RemoteSurvey.recordActivity(key: $0.key, settings: settings)
+        }
+        popoverController.onRemoteSurveyInviteUnanswered = { [settings] in
+            RemoteSurvey.recordUnansweredLook(key: $0.key, settings: settings)
+        }
+        popoverController.onConnectionFailureCounted = { [settings] in
+            RemoteSurvey.recordFailure(settings: settings)
         }
         // The trial's own two rungs of the same note slot, above the
         // one-speaker note `applyLicenseState()` drives: a Mac mid-trial is
@@ -3108,6 +3134,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
             Analytics.setConsent(settings.telemetryEnabled)
         }
         trialSurveyFetcher.refresh(analyticsAvailable: analyticsAvailable)
+        remoteSurveyFetcher.refresh(analyticsAvailable: analyticsAvailable)
     }
 
     /// A trial running out by the clock changes nothing stored, so a one-shot
@@ -3583,7 +3610,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
             if ExpiredTrialSurvey.countStreamingDay(settings: settings) {
                 trialSurveyFetcher.refresh(analyticsAvailable: analyticsAvailable)
             }
+            RemoteSurvey.recordStreamingDay(settings: settings)
         }
+        remoteSurveyFetcher.refresh(analyticsAvailable: analyticsAvailable)
         // Keep the Scenes and Speakers screens in lockstep with the same
         // snapshot. Nil until either tab has been visited, and its own hidden-means-idle gate drops
         // the rebuild whenever the user is looking at another screen — so a

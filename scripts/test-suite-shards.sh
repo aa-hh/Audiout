@@ -70,15 +70,21 @@ dups=$(printf '%s\n' $suite_shard_1 $suite_shard_2 $suite_shard_3 | sort | uniq 
 # Catches: a matrix that drifts from suite_shards_max, so a shard never runs
 # on GitHub, or a workflow that stops passing --shard to the runner.
 WF="$REPO/.github/workflows/tests.yml"
-# The matrix pairs shards per machine (`shards: "1 3"`); every shard from 1 to
-# suite_shards_max must appear exactly once across them.
+# The plan job picks one of two machine layouts (`four="1 2 3 4"`,
+# `two="1+3 2+4"`); each must name every shard from 1 to suite_shards_max
+# exactly once, and the suite job must read the plan job's choice.
 grep -qF -- '--shard "$shard"' "$WF" && grep -qF 'for shard in ${{ matrix.shards }}' "$WF" \
     && ok "c: tests.yml runs each machine's shards through --shard" \
     || fail "c: tests.yml lacks 'for shard in \${{ matrix.shards }}' or '--shard \"\$shard\"'"
-wf_shards=$(sed -n 's/.*shards: "\([0-9 ]*\)".*/\1/p' "$WF" | tr ' ' '\n' | grep . | sort -n | tr '\n' ' ')
+grep -qF 'matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}' "$WF" \
+    && ok "c: the suite job takes its machines from the plan job" \
+    || fail "c: the suite job does not read needs.plan.outputs.matrix"
 want=$(seq 1 "$suite_shards_max" | tr '\n' ' ')
-[ "$wf_shards" = "$want" ] && ok "c: the machines run shards ${want}each once" \
-    || fail "c: the machines run shards '$wf_shards', want '$want'"
+for layout in four two; do
+    got=$(sed -n "s/^ *$layout=\"\([0-9+ ]*\)\".*/\1/p" "$WF" | tr '+ ' '\n\n' | grep . | sort -n | tr '\n' ' ')
+    [ "$got" = "$want" ] && ok "c: the $layout-machine layout runs shards ${want}each once" \
+        || fail "c: the $layout-machine layout runs shards '$got', want '$want'"
+done
 
 # --- d. end to end: the real runner, swift / ssh / rsync stubbed -------------
 CLONE="$TMP_DIR/clone"

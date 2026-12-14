@@ -44,31 +44,71 @@ env:
   SWIFT_BACKTRACE: enable=yes
 
 jobs:
+  # Picks how many Macs this run's suite uses. GitHub runs only a few Mac jobs
+  # at a time for the whole account, and four Macs per PR left a busy hour's
+  # PRs queued for an hour (2026-12-14). Each Mac compiles the whole package
+  # before testing, so two Macs cost less Mac time in all; four finish sooner
+  # when nobody is waiting. The choice is made once, at the start of the run.
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      matrix: ${{ steps.pick.outputs.matrix }}
+    steps:
+      - id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -eu
+          # The shard lists live in scripts/lib/suite-shards.sh, which the
+          # runner reads for `--shard N`. Shard 1 is the suites whose files
+          # still hold blocking waits (Thread.sleep, RunLoop.run(until:),
+          # .wait(timeout:)); those hold a cooperative thread and starve Swift
+          # concurrency process-wide (see SuiteWait.swift and 8a1016d9), so
+          # they get a process of their own. Shard 2 is the alphabetical first
+          # half of the rest plus three main-actor suites moved in to balance
+          # it. Shard 3 is the serialized chains. Shard 4 is everything else,
+          # via `--skip`, so a new suite file needs no edit here.
+          #
+          # One machine per space-separated entry; `+` pairs shards on one
+          # machine, each still its own `swift test` process. Both layouts
+          # must name every shard in scripts/lib/suite-shards.sh exactly
+          # once (scripts/test-suite-shards.sh checks it). 1+3 and 2+4 are
+          # paired by recent run times.
+          four="1 2 3 4"
+          two="1+3 2+4"
+          # Four Macs only while at most this many other runs of any workflow
+          # in this repo are queued or running.
+          # razor: counts runs, not their Mac jobs, and only this repo's;
+          # count queued Mac jobs per run if the threshold proves too coarse.
+          threshold=2
+          busy=0
+          for state in queued in_progress; do
+            n=$(gh api "repos/$REPO/actions/runs?status=$state&per_page=100" \
+                  -q "[.workflow_runs[] | select(.id != $RUN_ID)] | length") || n=99
+            busy=$((busy + n))
+          done
+          if [ "$busy" -le "$threshold" ]; then machines=$four; else machines=$two; fi
+          matrix=$(printf '%s\n' $machines | jq -Rsc 'split("\n") | map(select(. != "")) | to_entries
+            | map({index: (.key + 1), label: .value, shards: (.value | gsub("\\+"; " "))}) | {include: .}')
+          echo "other runs queued or running: $busy (four Macs at $threshold or fewer); machines: $machines"
+          echo "Other runs queued or running: $busy. Suite machines: \`$machines\`." >> "$GITHUB_STEP_SUMMARY"
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+
   suite:
+    needs: plan
     runs-on: macos-26
     timeout-minutes: 60
     name: suite (shards ${{ matrix.label }})
     strategy:
       fail-fast: false
-      matrix:
-        # The shard lists live in scripts/lib/suite-shards.sh, which the
-        # runner reads for `--shard N`. Shard 1 is the suites whose files
-        # still hold blocking waits (Thread.sleep, RunLoop.run(until:),
-        # .wait(timeout:)); those hold a cooperative thread and starve Swift
-        # concurrency process-wide (see SuiteWait.swift and 8a1016d9), so
-        # they get a process of their own. Shard 2 is the alphabetical first
-        # half of the rest plus three main-actor suites moved in to balance
-        # it. Shard 3 is the serialized chains. Shard 4 is everything else,
-        # via `--skip`, so a new suite file needs no edit here.
-        #
-        # Two machines, each running two shards one after the other, every
-        # shard still its own `swift test` process. GitHub runs only a few Mac
-        # jobs at a time for the whole account, and four machines per PR left
-        # a busy hour's PRs queued for an hour (2026-12-14). Paired by recent
-        # run times: 1 and 3, 2 and 4.
-        include:
-          - { index: 1, shards: "1 3", label: "1+3" }
-          - { index: 2, shards: "2 4", label: "2+4" }
+      # From the plan job: one entry per machine, each with `shards` (the
+      # shard numbers it runs in turn), `label` and `index`.
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v4
 
@@ -118,7 +158,7 @@ jobs:
           path: /Users/runner/Library/Logs/DiagnosticReports/*.ips
           if-no-files-found: ignore
 
-      # One saver, so the two machines do not race on one key.
+      # One saver, so the machines do not race on one key.
       - name: Save SwiftPM build caches
         # !cancelled(): the build products are valid whether or not a test
         # failed, and a cache that saves only on green never warms up.

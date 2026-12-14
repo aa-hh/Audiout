@@ -192,3 +192,11 @@ immediateInstallationBlock:)` returns true and the app asks "Restart Now /
 Later"; Later leaves Sparkle to install at quit and asks again every 24 hours
 while the app stays open. Returning true also stops further checks until the
 next launch. A copy run from a disk image still cannot update.
+
+2026-12-13: on macOS 27 the darkened menu bar cell comes from the status
+item's expanded-interface session (`NSStatusItem.expandedInterfaceDelegate`),
+because `button.highlight(_:)` cleared right after the click there. Primary
+clicks arrive through the delegate's `statusItem(_:didBegin:)`, not the button
+action; on macOS 27 `StatusItemController.buttonClicked` handles secondary
+clicks and presses with no mouse behind them (VoiceOver, keyboard navigation). The code sits inside `#if compiler(>=6.4)`, compiled only by Swift
+6.4 or later, because Xcode 26's SDK lacks the type.

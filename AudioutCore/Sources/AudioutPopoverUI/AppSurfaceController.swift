@@ -234,6 +234,9 @@ public final class AppSurfaceController {
     /// drives its `surfaceDidShow`/`surfaceDidHide` pair directly.
     public var onVisibleScreenChange: ((SurfaceScreen?) -> Void)?
 
+    /// Fired after `setPinned(_:)` changes the pin.
+    public var onPinChange: (() -> Void)?
+
     /// The last value `onVisibleScreenChange` published, so a no-op transition
     /// (selecting the screen already selected, showing an already-shown
     /// surface) never re-announces.
@@ -901,6 +904,14 @@ public final class AppSurfaceController {
         return shell.isPanelSeenByUser ? .dismiss : .show
     }
 
+    /// Whether performing `action` opens the panel unpinned — the one case
+    /// where the menu-bar item should stay darkened while the panel is up.
+    /// Ask before `perform(_:anchorRect:)`: the first open of the process can
+    /// return before the window is on screen.
+    public func opensUnpinnedPanel(_ action: ClickAction) -> Bool {
+        action == .show && !shell.isPinned
+    }
+
     /// Carry out a `clickAction(setupIsOpen:)` result. `refrontSetup` is the
     /// app's to perform — Setup is not a surface screen.
     public func perform(_ action: ClickAction, anchorRect: NSRect?) {
@@ -1097,6 +1108,7 @@ public final class AppSurfaceController {
             mixerPanel?.panelContentDidChangeHeight(animated: false)
         }
         applySessionFrame()
+        onPinChange?()
     }
 
     /// Points of window chrome overlapping the content's TOP: the unified

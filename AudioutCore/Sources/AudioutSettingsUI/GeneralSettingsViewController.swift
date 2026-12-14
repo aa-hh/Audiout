@@ -27,6 +27,11 @@ public final class GeneralSettingsViewController: NSViewController, SettingsRead
     private let launchSwitch = NSSwitch()
     private let reconnectSwitch = NSSwitch()
     private let touchBarSwitch = NSSwitch()
+    private let menuBarIconPopup = NSPopUpButton()
+    private static let menuBarIconOptions: [(String, MenuBarIconStyle)] = [
+        ("Audiout", .audiout), ("Speaker", .speaker),
+    ]
+    private var menuBarIconRow: ListRowView?
     private let consentSwitch = NSSwitch()
     private var consentRow: ListRowView?
     private let loginApprovalButton = NSButton()
@@ -166,7 +171,22 @@ public final class GeneralSettingsViewController: NSViewController, SettingsRead
 
         // Touch Bar opt-out — offered ONLY on a Mac that has one, since on
         // every other Mac the setting would name a thing the user cannot see.
-        var rows: [NSView] = [launchRow, reconnectRow]
+        // The menu bar icon: the drawn Audiout icon or the stock speaker
+        // symbol.
+        for (title, _) in Self.menuBarIconOptions { menuBarIconPopup.addItem(withTitle: title) }
+        if let index = Self.menuBarIconOptions.firstIndex(where: { $0.1 == settings.menuBarIconStyle }) {
+            menuBarIconPopup.selectItem(at: index)
+        }
+        menuBarIconPopup.target = self
+        menuBarIconPopup.action = #selector(menuBarIconChanged)
+        menuBarIconPopup.setAccessibilityLabel("Menu bar icon")
+        let menuBarIconRow = ListRowView(
+            title: "Menu bar icon",
+            accessory: menuBarIconPopup,
+            helpText: "Hold ⌘ and drag the icon to move it. The Speaker style is narrower.")
+        self.menuBarIconRow = menuBarIconRow
+
+        var rows: [NSView] = [launchRow, reconnectRow, menuBarIconRow]
         if TouchBarHardware.isPresent {
             touchBarSwitch.target = self
             touchBarSwitch.action = #selector(touchBarToggled)
@@ -336,6 +356,15 @@ public final class GeneralSettingsViewController: NSViewController, SettingsRead
         settings.touchBarControlsEnabled = touchBarSwitch.state == .on
     }
 
+    @objc private func menuBarIconChanged() {
+        let index = menuBarIconPopup.indexOfSelectedItem
+        guard Self.menuBarIconOptions.indices.contains(index) else { return }
+        let style = Self.menuBarIconOptions[index].1
+        guard style != settings.menuBarIconStyle else { return }
+        settings.menuBarIconStyle = style
+        Analytics.capture("settings:menu_bar_icon_changed", ["style": style.rawValue])
+    }
+
     public override func viewWillAppear() {
         super.viewWillAppear()
         syncFromLoginItem()
@@ -422,6 +451,26 @@ public final class GeneralSettingsViewController: NSViewController, SettingsRead
         _ = view
         reconnectSwitch.state = on ? .on : .off
         reconnectToggled()
+    }
+
+    /// The menu bar icon pop-up's selected title.
+    public var test_menuBarIconTitle: String? {
+        _ = view
+        return menuBarIconPopup.titleOfSelectedItem
+    }
+
+    /// The "Menu bar icon" row's help text.
+    public var test_menuBarIconHelpText: String? {
+        _ = view
+        return menuBarIconRow?.helpText
+    }
+
+    /// Pick a menu bar icon style as a click would.
+    public func test_selectMenuBarIcon(_ style: MenuBarIconStyle) {
+        _ = view
+        guard let index = Self.menuBarIconOptions.firstIndex(where: { $0.1 == style }) else { return }
+        menuBarIconPopup.selectItem(at: index)
+        menuBarIconChanged()
     }
 
     /// Whether the "allow Audiout in Login Items" explanation is on screen.

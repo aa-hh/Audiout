@@ -331,8 +331,8 @@ import AudioutProtocol
         #expect(controller.mainOutMasterVolume == 73, "precondition: the model took the phone's value")
         #expect(popover.test_mainOutRow.test_masterValue == 73,
                        "the Main Out slider follows a phone-originated master move with no backend event behind it")
-        // The READOUT, not `statusMasterVolume` — that reads the controller
-        // straight through (see its doc), so asserting it here would pass against
+        // The READOUT, not `GroupController.mainOutMasterVolume` — that is the
+        // controller's own value, so asserting it here would pass against
         // a popover that never repainted at all. The label is a real painted
         // surface and moves only if the repaint ran.
         #expect(popover.test_mainOutRow.test_masterReadout == VolumePercent.label(73),

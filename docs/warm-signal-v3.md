@@ -54,6 +54,7 @@ Owner decisions that **supersede the proposal:**
   volume arc + add a routing-active dot. The proposal's bespoke halo glyph
   (its Decision 4) is **dropped** (§5.7). This also erases the
   implementation-honesty concern about hand-authoring `variableValue`.
+  Superseded 2026-12-13: the menu bar icon is drawn in code; see DESIGN.md, "Menu Bar Icon".
 - **Mute (d):** muted = an engaged **slashed-glyph pill** (accent-tinted). This
   overrides the older "tint only, glyph never slashes" decision recorded in the
   state model (§3.4).
@@ -512,6 +513,8 @@ system material over the warm fill (§5.2) — that's intended.
 
 ### 5.5 Menu bar (decision h — supersedes proposal Decision 4)
 
+Superseded 2026-12-13: the menu bar icon is drawn in code; see DESIGN.md, "Menu Bar Icon".
+
 **Stock speaker SF Symbol**, template-rendered, with its **`variableValue`
 volume arc KEPT** (the arc fills with master volume — free system machinery, no
 hand-authored variants). Plus a **small routing-active dot** (mandatory, not
@@ -533,6 +536,8 @@ is the same failure-exclusive token — never shared with meters. Full emphasis
 even inside a dormant card (§4.7).
 
 ### 5.7 (reserved — menu-bar halo glyph dropped, see §5.5)
+
+Superseded 2026-12-13: the menu bar icon is drawn in code; see DESIGN.md, "Menu Bar Icon".
 
 The proposal's bespoke halo glyph is not built (decision h). No custom menu-bar
 drawing task exists in the waved plan.

@@ -258,6 +258,12 @@ public final class NativeDiscovery: @unchecked Sendable {
     /// `nil` disables the filter (hostname unavailable — fail open: a phantom
     /// self row is annoying, a silently missing REAL speaker is a support case).
     private let localHostname: String?
+    /// This Mac's computer name, lowercased; `nil` disables the name match (fail
+    /// open, like `localHostname`). The production browser reports the instance
+    /// name in `hostname`, and macOS's AirPlay Receiver advertises under the
+    /// computer name (`_raop._tcp` as `<12 hex>@<computer name>`), so the name
+    /// is what identifies this Mac's receiver there.
+    private let localComputerName: String?
     /// Instance names whose self-drop was already logged — one stderr line per
     /// service, not one per re-announce (D6: drops are loud, but not spam).
     private var loggedSelfDrops: Set<String> = []
@@ -330,16 +336,21 @@ public final class NativeDiscovery: @unchecked Sendable {
     ///   - localHostname: this machine's own mDNS hostname for the self-receiver
     ///     filter (see `localHostname` above). Defaults to the system's
     ///     `SCDynamicStoreCopyLocalHostName` + ".local"; tests inject a fixture.
+    ///   - localComputerName: this machine's computer name for the name-based
+    ///     self-receiver match. Defaults to `SCDynamicStoreCopyComputerName`.
     public convenience init(browser: ServiceBrowsing? = nil,
                             localHostname: String? = NativeDiscovery.systemLocalHostname(),
+                            localComputerName: String? = NativeDiscovery.systemLocalComputerName(),
                             removeGrace: TimeInterval = NativeDiscovery.defaultRemoveGrace) {
-        self.init(browser: browser, localHostname: localHostname, removeGrace: removeGrace,
+        self.init(browser: browser, localHostname: localHostname,
+                  localComputerName: localComputerName, removeGrace: removeGrace,
                   delayClock: NativeBackend.dispatchDelayClock)
     }
 
-    init(browser: ServiceBrowsing?, localHostname: String?, removeGrace: TimeInterval,
-         delayClock: @escaping NativeBackend.DelayClock) {
+    init(browser: ServiceBrowsing?, localHostname: String?, localComputerName: String?,
+         removeGrace: TimeInterval, delayClock: @escaping NativeBackend.DelayClock) {
         self.localHostname = localHostname.map(Self.normalizedHostname)
+        self.localComputerName = localComputerName.flatMap { $0.isEmpty ? nil : $0.lowercased() }
         self.removeGrace = removeGrace
         self.delayClock = delayClock
         self.browser = browser ?? NetworkFrameworkBrowser()
@@ -393,6 +404,15 @@ public final class NativeDiscovery: @unchecked Sendable {
         return name + ".local"
     }
 
+    /// This Mac's computer name (System Settings > General > About > Name), or
+    /// `nil` when the system reports none (the name match then disables).
+    public static func systemLocalComputerName() -> String? {
+        guard let name = SCDynamicStoreCopyComputerName(nil, nil) as String?, !name.isEmpty else {
+            return nil
+        }
+        return name
+    }
+
     /// Bonjour hostnames compare loosely: announcements carry a trailing dot
     /// ("Some-MacBook-Pro-2.local.") and mDNS names are case-insensitive.
     static func normalizedHostname(_ hostname: String) -> String {
@@ -409,6 +429,9 @@ public final class NativeDiscovery: @unchecked Sendable {
         // event, or a popover row. Both service types funnel through here, so
         // one check covers `_airplay._tcp` and `_raop._tcp`. Logged once per
         // instance name (D6: no silent drops), then quiet across re-announces.
+        // The hostname check only fires for a browse layer that reports a real
+        // mDNS hostname; the name check below is the one that fires with
+        // `NetworkFrameworkBrowser`, which puts the instance name in `hostname`.
         if let localHostname, Self.normalizedHostname(service.hostname) == localHostname {
             if loggedSelfDrops.insert(service.name).inserted {
                 let message = "[Audiout] NativeDiscovery: dropping " +
@@ -417,6 +440,19 @@ public final class NativeDiscovery: @unchecked Sendable {
                 FileHandle.standardError.write(Data(message.utf8))
             }
             return
+        }
+        if let localComputerName {
+            let advertisedName = service.serviceType == .raop
+                ? Self.strippedRaopDisplayName(service.name) : service.name
+            if advertisedName.lowercased() == localComputerName {
+                if loggedSelfDrops.insert(service.name).inserted {
+                    let message = "[Audiout] NativeDiscovery: dropping " +
+                        "\(service.serviceType.rawValue) service \"\(service.name)\" — its name is this " +
+                        "Mac's computer name, so it is this Mac's own AirPlay receiver; use the This Mac row instead\n"
+                    FileHandle.standardError.write(Data(message.utf8))
+                }
+                return
+            }
         }
 
         // Every surfaced device MUST have a stable identity (its colon-hex id and

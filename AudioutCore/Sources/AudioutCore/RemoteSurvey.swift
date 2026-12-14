@@ -586,6 +586,7 @@ extension RemoteSurvey {
         private let appVersion: String?
         private let now: () -> Date
         private let fetch: Fetch
+        private let expiredTrialInviteAvailable: () -> Bool
 
         public private(set) var surveys: [RemoteSurvey] = []
         private var inFlight = false
@@ -598,11 +599,15 @@ extension RemoteSurvey {
         /// every backend event, so without it a failure retries at once.
         static let failureWait: TimeInterval = 3_600
 
+        /// `expiredTrialInviteAvailable` says whether the expired-trial
+        /// survey's invite can go up now; remote surveys wait only while it can.
         public init(settings: AppSettings, appVersion: String?, now: @escaping () -> Date = Date.init,
+                    expiredTrialInviteAvailable: @escaping () -> Bool = { true },
                     fetch: @escaping Fetch) {
             self.settings = settings
             self.appVersion = appVersion
             self.now = now
+            self.expiredTrialInviteAvailable = expiredTrialInviteAvailable
             self.fetch = fetch
         }
 
@@ -626,11 +631,17 @@ extension RemoteSurvey {
             }
         }
 
-        /// The first eligible survey; `nil` without consent or while the
-        /// expired-trial survey is owed.
+        /// The first eligible survey; `nil` without consent, with no unhandled
+        /// survey fetched, or while the expired-trial survey is owed and its
+        /// invite can go up. Builds the context (a keychain read on a paid
+        /// install) only when a survey could be offered.
         public var invite: RemoteSurvey? {
+            let handled = settings.surveyHandledKeys
+            guard surveys.contains(where: { !handled.contains($0.key) }) else { return nil }
             let consent = settings.telemetryEnabled
-            guard consent, !ExpiredTrialSurvey.isOwed(settings: settings, consent: consent) else { return nil }
+            guard consent,
+                  !(ExpiredTrialSurvey.isOwed(settings: settings, consent: consent) && expiredTrialInviteAvailable())
+            else { return nil }
             let context = RemoteSurvey.context(settings: settings, appVersion: appVersion, now: now())
             return surveys.first { $0.isEligible(context) }
         }

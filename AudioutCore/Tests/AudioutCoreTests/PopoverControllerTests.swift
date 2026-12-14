@@ -5150,6 +5150,26 @@ extension SerializedSharedState {
             #expect(popover.test_systemAirPlayNoteText == nil)
         }
 
+        /// Red if `refreshRemoteSurveyInvite` stops checking the once-per-open
+        /// flag, or `rebuildForOpen` stops clearing it: a second eligible survey
+        /// would go up in the same open after Not now, or never on the next.
+        @Test func remoteInviteRisesOncePerOpen() {
+            let (popover, _) = makePopover()
+            let remote = RemoteInvite()
+            remote.wire(popover)
+            popover.test_simulateOpen()
+            popover.test_tapSystemAirPlayNoteTextAction()
+            let second = RemoteSurvey.parseAll(RemoteSurveyFixture.payload([RemoteSurveyFixture.json(
+                id: "01a15300-0000-0000-0000-000000000002")]), now: RemoteSurveyFixture.now)[0]
+            popover.remoteSurveyInviteProvider = { second }
+            let sameOpen = StructuredEvents.recording { popover.rebuild() }
+            #expect(sameOpen.names().isEmpty)
+            #expect(popover.test_systemAirPlayNoteText == nil)
+            let nextOpen = StructuredEvents.recording { popover.test_simulateOpen() }
+            #expect(nextOpen.names() == ["survey shown"])
+            #expect(popover.test_systemAirPlayNoteText == second.inviteText)
+        }
+
         /// Red if a close before the host's last allowed one spends the remote
         /// invite or sends `survey dismissed`, the invite stops coming back on
         /// the next open, or the last close stops counting as a decline.

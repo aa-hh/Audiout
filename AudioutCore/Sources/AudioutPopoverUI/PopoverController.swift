@@ -1493,6 +1493,9 @@ public final class PopoverController: NSObject {
     public var onRemoteSurveyInviteUnanswered: ((RemoteSurvey) -> Bool)?
     /// Session state: the remote invite raised in this open.
     var raisedRemoteSurveyInvite: RemoteSurvey?
+    /// Session state: a remote invite went up in this open, so no other
+    /// rises until the next open (`rebuildForOpen`), even once it is spent.
+    private var remoteSurveyInviteRaisedThisOpen = false
     /// A wanted speaker entered `.failed` (the same edge that sends
     /// `connection:failed`): the host counts it for survey rules.
     public var onConnectionFailureCounted: (() -> Void)?
@@ -1503,6 +1506,7 @@ public final class PopoverController: NSObject {
     /// is owed or up. It sits above the trial pill.
     private func refreshRemoteSurveyInvite() {
         guard raisedRemoteSurveyInvite == nil,
+              !remoteSurveyInviteRaisedThisOpen,
               raisedSurveyInvite == nil,
               captureFailureMessage == nil,
               !routingBlockedNeedsDefault,
@@ -1515,6 +1519,7 @@ public final class PopoverController: NSObject {
               isRebuildingForOpen || isEffectivelyShown,
               let survey = remoteSurveyInviteProvider?() else { return }
         raisedRemoteSurveyInvite = survey
+        remoteSurveyInviteRaisedThisOpen = true
         Analytics.captureStructured("survey shown", survey.shownProperties())
         onRemoteSurveyInviteShown?(survey)
     }
@@ -1955,6 +1960,7 @@ public final class PopoverController: NSObject {
         isRebuildingForOpen = true
         transientCollapsed.removeAll()
         limitNoteRaised = false
+        remoteSurveyInviteRaisedThisOpen = false
         // Every open starts the search story over: an empty AirPlay section
         // reads as "looking" again rather than inheriting a previous session's
         // verdict. Armed BEFORE the rebuild so the first render sees the state.

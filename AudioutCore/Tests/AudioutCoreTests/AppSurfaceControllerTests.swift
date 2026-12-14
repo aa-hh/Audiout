@@ -1630,6 +1630,24 @@ extension SerializedSharedState {
             #expect(surface.test_remoteSurveyCard == nil)
         }
 
+        /// Red if the primary button's title goes back to reading "Send" only
+        /// on the last question by index: a question whose branching ends the
+        /// survey would read "Continue" and then send.
+        @Test func primaryReadsSendWhenBranchingEndsTheSurvey() throws {
+            let (surface, popover) = makeSurface()
+            let questions: [[String: Any]] = [
+                ["id": "q1", "type": "open", "question": "A", "branching": ["type": "end"]],
+                ["id": "q2", "type": "open", "question": "B"],
+            ]
+            let survey = try #require(RemoteSurvey.parseAll(RemoteSurveyFixture.payload(
+                [RemoteSurveyFixture.json(questions: questions, emailQuestions: [])]),
+                now: RemoteSurveyFixture.now).first)
+            popover.onRemoteSurveyAnswer?(survey)
+            let card = try #require(surface.test_remoteSurveyCard)
+            #expect(card.test_index == 0)
+            #expect(card.test_primaryTitle == "Send")
+        }
+
         /// Red if a typed address stopped reaching `surveyEmailSend` as one
         /// subscribe request, or reached PostHog as anything but `provided`.
         @Test func emailGoesToTheServerAndNeverToPostHog() throws {

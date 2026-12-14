@@ -302,17 +302,28 @@ enum RemoteSurveyFixture {
     private static let unruled = RemoteSurvey.parseAll(
         RemoteSurveyFixture.payload([RemoteSurveyFixture.json(rules: [:])]), now: now)[0]
 
-    /// Red if the fetcher fetches or invites without consent, or offers its
-    /// survey while the expired-trial survey is owed.
+    /// Red if the fetcher fetches or invites without consent, offers its
+    /// survey while the expired-trial survey is owed and its invite can go up,
+    /// holds it back while that invite cannot, or builds the eligibility
+    /// context (it reads `now`) with no survey fetched.
     @Test func fetcherYieldsToExpiredTrialAndConsent() {
         var count = 0
-        func fetcher(_ settings: AppSettings) -> RemoteSurvey.Fetcher {
-            RemoteSurvey.Fetcher(settings: settings, appVersion: "1.4.0", now: { Self.now }) { completion in
+        var nowReads = 0
+        func fetcher(_ settings: AppSettings, trialInviteUp: @escaping () -> Bool = { true },
+                     surveys: [RemoteSurvey] = [Self.unruled]) -> RemoteSurvey.Fetcher {
+            RemoteSurvey.Fetcher(settings: settings, appVersion: "1.4.0", now: { nowReads += 1; return Self.now },
+                                 expiredTrialInviteAvailable: trialInviteUp) { completion in
                 count += 1
-                completion([Self.unruled])
+                completion(surveys)
             }
         }
         let settings = AppSettings(defaults: isolation.makeDefaults(), licenseServerURL: Self.server)
+        let empty = fetcher(settings, surveys: [])
+        empty.refresh(analyticsAvailable: true)
+        let readsBefore = nowReads
+        #expect(empty.invite == nil)
+        #expect(nowReads == readsBefore)
+        count = 0
         let plain = fetcher(settings)
         plain.refresh(analyticsAvailable: true)
         #expect(plain.invite == Self.unruled)
@@ -328,6 +339,9 @@ enum RemoteSurveyFixture {
         let yielding = fetcher(owed)
         yielding.refresh(analyticsAvailable: true)
         #expect(yielding.invite == nil)
+        let noTrialInvite = fetcher(owed, trialInviteUp: { false })
+        noTrialInvite.refresh(analyticsAvailable: true)
+        #expect(noTrialInvite.invite == Self.unruled)
         owed.expiredTrialSurveyDone = true
         #expect(yielding.invite == Self.unruled)
     }

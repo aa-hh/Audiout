@@ -212,7 +212,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUUpdaterDelegate {
     /// host; it decides who is asked.
     private lazy var remoteSurveyFetcher = RemoteSurvey.Fetcher(
         settings: settings,
-        appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+        expiredTrialInviteAvailable: { [weak self] in self?.trialSurveyFetcher.invite != nil }
     ) { [weak self] completion in
         guard let self else { completion(nil); return }
         RemoteSurvey.fetch(host: self.postHogHost, token: self.postHogProjectToken) { surveys in

@@ -378,7 +378,9 @@ final class SurveyCardView: NSView {
             : TextLinkButton(title: "Not now", target: self, action: #selector(notNowClicked))
         stack.addView(link, in: .trailing)
         if primary {
-            let isLast = index == survey.questions.count - 1
+            // Only single-choice and rating answers steer branching, and those
+            // steps have no primary, so the answer held now decides it.
+            let isLast = survey.nextIndex(after: index, answer: answers[index]) == nil
             let button = ProminentButton(title: isLast ? "Send" : "Continue", target: self,
                                          action: #selector(primaryClicked))
             primaryButton = button

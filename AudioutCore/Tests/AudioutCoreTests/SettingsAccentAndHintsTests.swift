@@ -59,6 +59,39 @@ extension SerializedSharedState {
         #expect(button.toolTip == "No usage data leaves this Mac.")
     }
 
+    // Dropping the consent re-read from the General pane's viewWillAppear turns it red.
+    @Test func generalPaneRereadsConsentWhenItAppearsAgain() throws {
+        Analytics.install(Analytics.Sink(capture: { _, _ in }, captureError: { _, _ in },
+                                         consentChanged: { _ in }, anonymousID: { "abc-123" }),
+                          consent: true)
+        defer { Analytics.install(nil, consent: false) }
+        let s = settings
+        s.telemetryAsked = true
+        s.telemetryOptIn = true
+        let pane = GeneralSettingsViewController(loginItem: StubLoginItem(), settings: s)
+        let consentRow = try #require(row(in: pane.view, title: "Share anonymous usage statistics"))
+        let control = try #require(consentRow.accessory as? NSSwitch)
+        let button = try #require(help(in: consentRow, subject: "Share anonymous usage statistics"))
+        let sharingHint = "Anonymous feature counts, speaker timings and crash reports help improve Audiout."
+        #expect(control.state == .on)
+        #expect(button.toolTip == sharingHint)
+        #expect(row(in: pane.view, title: "Anonymous ID") != nil)
+
+        s.telemetryOptIn = false
+        Analytics.setConsent(false)
+        pane.viewWillAppear()
+        #expect(control.state == .off)
+        #expect(button.toolTip == "No usage data leaves this Mac.")
+        #expect(row(in: pane.view, title: "Anonymous ID") == nil)
+
+        s.telemetryOptIn = true
+        Analytics.setConsent(true)
+        pane.viewWillAppear()
+        #expect(control.state == .on)
+        #expect(button.toolTip == sharingHint)
+        #expect(row(in: pane.view, title: "Anonymous ID") != nil)
+    }
+
     // MARK: AppSettings scalar (UserDefaults idiom)
 
     @Test func accentStyleDefaultsToFullGold() {

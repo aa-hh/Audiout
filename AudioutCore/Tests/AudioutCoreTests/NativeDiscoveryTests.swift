@@ -40,8 +40,8 @@ import AirPlayEngine
     // MARK: Fixtures
 
     /// AP2 features: SupportsAirPlayAudio (bit 9) + SupportsCoreUtilsPairingAndEncryption
-    /// (bit 38). `0x445F8A00` low word (bit9 set) with high word `0x1C340` (bit 38 = bit 6
-    /// of the high word = 0x40 -> included in 0x1C340). We just reuse the exact fixture
+    /// (bit 48). `0x445F8A00` low word (bit9 set) with high word `0x1C340` (bit 48 = bit 16
+    /// of the high word = 0x10000 -> included in 0x1C340). We just reuse the exact fixture
     /// already proven against the vendored gate in NativeBackendTests.
     private let ap2Features = "0x445F8A00,0x1C340"
     /// Missing the AP2 bits entirely (a bare/legacy features value).
@@ -347,6 +347,15 @@ import AirPlayEngine
     /// advertisement (raop-only) always classifies AP1-only.
     @Test func classifyNilAirplayIsAP1Only() {
         #expect(!NativeDiscovery.classify(airplay: nil))
+    }
+
+    /// Only bit 48 satisfies the CoreUtils half of the gate; accepting bit 38, 43 or 46
+    /// in place of bit 48 in `classify` turns it red.
+    @Test func classifyRequiresBit48ForCoreUtilsPairing() {
+        for features in ["0x200,0x40", "0x200,0x800", "0x200,0x4000"] {
+            #expect(!NativeDiscovery.classify(airplay: airplayService(features: features)))
+        }
+        #expect(NativeDiscovery.classify(airplay: airplayService(features: "0x200,0x10000")))
     }
 
     @Test func parseFeaturesSingleHexValue() {

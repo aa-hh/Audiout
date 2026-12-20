@@ -634,11 +634,13 @@ public final class NativeDiscovery: @unchecked Sendable {
     }
 
     /// Classify AP2-capable vs AP1-only. Mirrors the vendored sender's own gate
-    /// (`airplay.c` ~:4139-4147) EXACTLY so discovery and the engine never
+    /// (`airplay.c` ~:4264-4273) EXACTLY so discovery and the engine never
     /// disagree: a device is AP2 iff it advertises on `_airplay._tcp` with a
     /// `features` TXT key whose bits include BOTH SupportsAirPlayAudio (bit 9,
-    /// `features_map` ~:412) AND SupportsCoreUtilsPairingAndEncryption (bit
-    /// 38 || 43 || 46 || 48, `features_map` ~:438).
+    /// `features_map` ~:416) AND SupportsCoreUtilsPairingAndEncryption (bit 48
+    /// only, `features_map` ~:442). Bits 38, 43 and 46 carry other feature names
+    /// in `features_map` and do not satisfy the gate; the "38 || 46 || 43 || 48"
+    /// beside the bit-48 row is only a comment there.
     /// A raop-only device (`entry.airplay == nil`) is AP1-only by construction —
     /// classic AirPlay never advertises `_airplay._tcp`.
     static func classify(airplay: ResolvedService?) -> Bool {
@@ -648,7 +650,7 @@ public final class NativeDiscovery: @unchecked Sendable {
         else { return false }                                // missing/invalid features ⇒ not AP2
 
         let supportsAudio = (features >> 9) & 1 == 1                              // bit 9
-        let supportsCoreUtils = [38, 43, 46, 48].contains { (features >> $0) & 1 == 1 } // 38||43||46||48
+        let supportsCoreUtils = (features >> 48) & 1 == 1                          // bit 48
         return supportsAudio && supportsCoreUtils
     }
 

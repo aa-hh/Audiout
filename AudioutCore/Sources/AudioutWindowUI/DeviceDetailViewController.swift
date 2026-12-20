@@ -165,7 +165,8 @@ public final class DeviceDetailViewController: NSViewController {
     public var onForget: ((String) -> Void)?
 
     /// The stored tone of a speaker the backend no longer knows. The page
-    /// reaches no store itself; read once per `show` and kept until the next.
+    /// reaches no store itself; read once each time the speaker is shown or
+    /// becomes lost again, and kept while it stays lost.
     public var storedDeviceEQ: ((String) -> DeviceEQ?)?
     private var storedEQCache: (id: String, eq: DeviceEQ)?
 
@@ -639,7 +640,10 @@ public final class DeviceDetailViewController: NSViewController {
     /// speaker that can't be found, what the store still holds for it.
     private var shownEQ: DeviceEQ {
         guard let id = shownDevice?.id else { return .flat }
-        guard isLost else { return eqEditor.currentEQ }
+        guard isLost else {
+            storedEQCache = nil
+            return eqEditor.currentEQ
+        }
         if let cache = storedEQCache, cache.id == id { return cache.eq }
         let eq = storedDeviceEQ?(id) ?? .flat
         storedEQCache = (id, eq)

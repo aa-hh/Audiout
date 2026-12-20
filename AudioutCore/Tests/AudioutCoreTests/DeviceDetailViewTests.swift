@@ -1106,6 +1106,40 @@ import AppKit
                 "Reset released its cache on the matching echo — a later snapshot is free to render again")
     }
 
+    // Removing the not-live release of eqEdits in refreshUI turns it red.
+    @Test func aScrubOrphanedByAVanishedSpeakerYieldsToLaterSnapshots() throws {
+        let (detail, library) = try makeLibraryPane()
+        let group = Group(id: "g", name: "Scene", memberIDs: ["study"], memberVolumes: [:])
+        var study = makeDevice(id: "study", name: "Study")
+        study.eq = .flat
+        library.update(liveDevices: [study], groups: [group])
+        detail.show(record: try #require(library.record(for: "study")))
+        var writes: [(DeviceEQ, String, Bool)] = []
+        detail.onSetEQ = { eq, id, committed in writes.append((eq, id, committed)) }
+
+        detail.test_eqEditor.test_committedGestureOverride = false
+        detail.test_eqEditor.test_dragTreble(to: 3)
+
+        library.update(liveDevices: [], groups: [group])
+        detail.refresh(record: try #require(library.record(for: "study")))
+
+        detail.test_eqEditor.test_committedGestureOverride = true
+        detail.test_eqEditor.test_dragTreble(to: 3)
+        #expect(writes.count == 1, "a commit for a speaker that is not live is refused")
+        #expect(writes.first?.2 == false)
+
+        library.update(liveDevices: [study], groups: [group])
+        detail.refresh(record: try #require(library.record(for: "study")))
+        #expect(detail.test_eqEditor.currentEQ.trebleDB == 0,
+                "the orphaned scrub must not outlive the speaker's absence")
+
+        study.eq = DeviceEQ(bassDB: -2)
+        library.update(liveDevices: [study], groups: [group])
+        detail.refresh(record: try #require(library.record(for: "study")))
+        #expect(detail.test_eqEditor.currentEQ.bassDB == -2)
+        #expect(detail.test_eqEditor.currentEQ.trebleDB == 0)
+    }
+
     // MARK: The facts are copyable (P3-3)
 
     /// A name you cannot copy is a name you have to retype. Still a label,

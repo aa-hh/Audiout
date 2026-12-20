@@ -67,10 +67,15 @@ public enum Analytics {
     /// Replaces the installed sink and sets the consent flag. Does NOT call
     /// `consentChanged` — this is setup (e.g. at launch, restoring the
     /// persisted `AppSettings.telemetryOptIn`), not a user decision.
-    public static func install(_ sink: Sink?, consent: Bool) {
+    ///
+    /// `asked` is whether the user has already answered the usage ask. An
+    /// install with `asked: true` and `consent: false` drops captures instead
+    /// of holding them.
+    public static func install(_ sink: Sink?, consent: Bool, asked: Bool = false) {
         state.withLock { s in
             s.sink = sink
             s.consent = consent
+            s.holding = !asked
             s.pending.removeAll()
         }
     }
@@ -97,19 +102,25 @@ public enum Analytics {
     /// Granting consent also sends everything ``capture(_:_:)`` held back
     /// while it was off, in order and with their original times,
     /// so the first-run steps that happen BEFORE the usage-statistics card
-    /// still reach the onboarding funnel. A decline drops them.
-    public static func setConsent(_ granted: Bool) {
+    /// still reach the onboarding funnel. A user decline (`asked: true`, the
+    /// default) ends holding and drops them; a re-sync on an install that has
+    /// not been asked yet passes `asked: false` and keeps both.
+    public static func setConsent(_ granted: Bool, asked: Bool = true) {
         let (sink, held): (Sink?, [Held]) = state.withLock { s in
             // No change, nothing to tell the sink. `applyLicenseState()` re-syncs
             // consent on every licence answer; without this an unchanged grant
             // would re-fire `consentChanged` and send a duplicate launch/location
-            // event each time. A repeated "off" still drops what was held: no
-            // consent means nothing kept, whether or not the value moved.
+            // event each time. A repeated "off" after the user's answer still
+            // drops what was held; on an unasked install it keeps holding.
             guard s.consent != granted else {
-                if !granted { s.pending.removeAll() }
+                if !granted {
+                    s.holding = !asked
+                    if asked { s.pending.removeAll() }
+                }
                 return (nil, [])
             }
             s.consent = granted
+            s.holding = !granted && !asked
             defer { s.pending.removeAll() }
             return (s.sink, granted ? s.pending : [])
         }
@@ -123,15 +134,16 @@ public enum Analytics {
 
     /// No-op without a sink. With a sink and consent, calls the sink's
     /// `capture` synchronously on the caller's thread. With a sink but no
-    /// consent yet, holds the event in memory — never on disk, never sent —
-    /// so a consent granted before the app quits can send it (``setConsent``).
-    /// Quitting drops the buffer; so does a decline.
+    /// consent, holds the event in memory — never on disk, never sent — only
+    /// while the user has not yet answered the ask, so a consent granted before
+    /// the app quits can send it (``setConsent``). After an opt-out the event
+    /// is dropped. Quitting drops the buffer; so does a decline.
     public static func capture(_ event: StaticString, _ properties: [String: String] = [:]) {
         let snapshot: Sink? = state.withLock { s in
             guard s.sink != nil else { return nil }
             guard s.consent else {
                 // razor: a flat cap; the buffer only has to outlive first-run setup.
-                if s.pending.count < pendingCap {
+                if s.holding, s.pending.count < pendingCap {
                     s.pending.append(Held(event: event.description, properties: properties, at: Date()))
                 }
                 return nil
@@ -141,8 +153,9 @@ public enum Analytics {
         snapshot?.capture(event.description, properties)
     }
 
-    /// Events held while consent was off. A first run is a few dozen; the
-    /// cap exists so a session that never opts in cannot grow unbounded.
+    /// Events held while consent was off and the ask unanswered. A first run
+    /// is a few dozen; the cap exists so a session that never opts in cannot
+    /// grow unbounded.
     private static let pendingCap = 200
 
     private struct Held: Sendable {
@@ -217,6 +230,9 @@ public enum Analytics {
         var sink: Sink?
         var consent = false
         var pending: [Held] = []
+        /// Consent is off and the user has not answered the ask yet, so
+        /// `capture` may buffer.
+        var holding = false
     }
 
     /// Minimal `NSLock`-guarded box — same pattern as ``Telemetry``'s

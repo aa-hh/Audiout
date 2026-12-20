@@ -205,9 +205,10 @@ public enum CompanionSnapshotBuilder {
                 // FIX-B2 finding 7b: names for members that are NOT currently
                 // discovered come from `knownDeviceNames`; a member with no
                 // known name at all is simply absent from the map.
-                memberNames: Dictionary(uniqueKeysWithValues: group.memberIDs.compactMap { id in
+                // A persisted group can repeat a member id; keep the first.
+                memberNames: Dictionary(group.memberIDs.compactMap { id in
                     deviceNames[id].map { (id, $0) }
-                }),
+                }, uniquingKeysWith: { first, _ in first }),
                 // The group's own gain stage (volume decoupling): a stored
                 // value, not derived from members.
                 masterVolume: group.masterVolume

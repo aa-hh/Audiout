@@ -393,6 +393,25 @@ import Testing
         #expect(answers.count == 3, "no prompt opens for it later")
     }
 
+    /// Turns red if the check in `pauseSecondsLeft` that ends a pause with
+    /// more than `pauseDuration` left is removed, so a wall clock set back
+    /// keeps new phones turned away longer than fifteen minutes.
+    @Test func aClockSetBackDoesNotStretchThePause() {
+        var now = Date(timeIntervalSince1970: 1_000_000)
+        let controller = makeController(now: { now })
+        var prompts = 0
+        controller.presentPrompt = { _, _, _, respond in prompts += 1; respond(false) }
+
+        for index in 0..<3 {
+            #expect(ask(controller, "STRANGER-\(index)") == [.pending, .denied])
+        }
+        #expect(ask(controller, "STRANGER-3") == [.paused(seconds: 15 * 60)])
+        now = now.addingTimeInterval(-3600)
+        now = now.addingTimeInterval(CompanionApprovalController.pauseDuration + 1)
+        #expect(ask(controller, "STRANGER-4") == [.pending, .denied])
+        #expect(prompts == 4)
+    }
+
     /// Turns red if an approval keyed by a protocol-v1 UUID, or a denial an
     /// older build saved, survives load, or if the cleaned list is not
     /// written back.

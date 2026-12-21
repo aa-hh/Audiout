@@ -249,12 +249,17 @@ public final class CompanionApprovalController {
     }
 
     /// Whole seconds until the pause ends, rounded up, or nil when there is
-    /// no pause. Never more than ``pauseDuration``, so a clock set back
-    /// cannot stretch it.
+    /// no pause. More than ``pauseDuration`` left means the wall clock was
+    /// set back, and the pause ends there rather than outlasting
+    /// ``pauseDuration``.
     private func pauseSecondsLeft() -> Int? {
         guard let pausedUntil else { return nil }
         let left = pausedUntil.timeIntervalSince(now())
         guard left > 0 else {
+            self.pausedUntil = nil
+            return nil
+        }
+        if left > Self.pauseDuration {
             self.pausedUntil = nil
             return nil
         }

@@ -986,6 +986,31 @@ import CoreAudio
         #expect(slow.cause == .unknown, #""Couldn't connect", matching AirPlay's generic failure"#)
     }
 
+    /// Turns red if the `finishBTReconnect` classifier stops treating reason
+    /// `no_audio_endpoint` as `.unknown` and classifies on elapsed alone. The
+    /// open succeeded, so no host refused it.
+    @Test func btRetryNoAudioEndpointIsNotConnectedElsewhere() {
+        let manager = FakeBTConnectionManager()
+        let (backend, _, _, bt, _, _) = makeBackend(btConnection: manager)
+        defer { backend.stop() }
+        backend.start()
+        bt.fire([btMove])
+        waitFor { self.device(backend, self.btMove.id) != nil }
+
+        manager.outcome = .failed(elapsed: 7.4, reason: "no_audio_endpoint")
+        backend.retryOutput(btMove.id)
+        waitFor {
+            if case .failed = self.device(backend, self.btMove.id)?.connectionState {
+                return true
+            }
+            return false
+        }
+        guard case .failed(let f) = device(backend, btMove.id)?.connectionState else {
+            Issue.record("expected .failed"); return
+        }
+        #expect(f.cause == .unknown)
+    }
+
     /// Availability-loss handling moved UPSTREAM (the owner's
     /// deselect-on-power-off decision: the popover deselects on the loss edge
     /// via `GroupController.setDeviceSelected` — see `BTPopoverRowsTests`).

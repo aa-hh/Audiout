@@ -639,12 +639,16 @@ final class PassiveDriftTracker: @unchecked Sendable {
                 // marks the link bad on top. The settled window scheduled here
                 // is the one worth taking; the timeout is the backstop for a
                 // reconnect whose window never fires.
-                self.clockStepState[uid, default: ClockStepState()].reconnectSettlingUntil =
-                    self.now() + self.clockStepWindowSpacingSeconds
+                let settlingUntil = self.now() + self.clockStepWindowSpacingSeconds
+                self.clockStepState[uid, default: ClockStepState()].reconnectSettlingUntil = settlingUntil
                 // The pacing clock is still settling for up to
                 // `BTClockStability.stableAfterSeconds` after a reconnect.
                 self.delayClock(self.reconnectDelaySeconds, self.queue, DispatchWorkItem {
-                    self.clockStepState[uid]?.reconnectSettlingUntil = nil
+                    // A later reconnect of this speaker has set its own deadline;
+                    // only that reconnect's item or timeout ends it.
+                    if self.clockStepState[uid]?.reconnectSettlingUntil == settlingUntil {
+                        self.clockStepState[uid]?.reconnectSettlingUntil = nil
+                    }
                     self.takeWindow(reason: .reconnect(uid: uid))
                 })
             default:

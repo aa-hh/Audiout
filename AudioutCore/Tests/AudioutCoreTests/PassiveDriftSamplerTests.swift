@@ -626,6 +626,74 @@ import Testing
         #expect(windowCount.value == 3, "a step after the settled window is served normally")
     }
 
+    /// Turns red if a reconnect's delayed work item clears `reconnectSettlingUntil` without checking that it is still the deadline that reconnect set.
+    /// A speaker reconnects at 0 s and again at 10 s; the first item fires at
+    /// 15 s, and the step at 20 s must still take no window (the count goes
+    /// 1 to 2 on the old code).
+    @Test func aSecondReconnectKeepsItsOwnSettlingWindow() async throws {
+        let rate = Double(PCMFormat.airplay.sampleRate)
+        let startNanos: Int64 = 500 * 1_000_000_000
+        let (ring, program) = Self.silenceProgram(rate: rate)
+        let silence = [Float](repeating: 0, count: Int(rate))
+        let windowCount = UncheckedBox<Int>(0)
+        let now = UncheckedBox<Double>(0)
+        let delays = ManualDelayClock()
+        let tracker = PassiveDriftTracker(
+            ring: ring,
+            windowSeconds: 4,
+            intervalSeconds: 1000,
+            firstWindowSeconds: 1000,
+            reconnectDelaySeconds: 15,
+            makeRecorder: {
+                windowCount.value += 1
+                return FeedingRecorder(rate: rate, startNanos: startNanos,
+                                scene: { silence },
+                                feed: { ring.append(program, pts: timespec(tv_sec: 500, tv_nsec: 0)) })
+            },
+            permissionIsGranted: { true },
+            now: { now.value },
+            isNearMiss: { _, _ in false },
+            delayClock: delays.queueHoppingClock,
+            onObservations: { _ in })
+        tracker.setBaselines([PassiveDriftSampler.Baseline(
+            deviceUID: "bt", kind: .bluetooth, expectedDelayMs: 100)])
+
+        func send(_ reason: PassiveDriftTracker.Trigger, at seconds: Double) {
+            now.value = seconds
+            tracker.trigger(reason)
+            _ = tracker.isBlind
+        }
+
+        send(.reconnect(uid: "A"), at: 0)
+        delays.advance(by: 10)
+        send(.reconnect(uid: "A"), at: 10)
+        #expect(windowCount.value == 0, "both reconnect windows are deliberately delayed")
+
+        now.value = 15
+        delays.advance(by: 5)
+        try await Self.waitUntil("the first reconnect's delayed window") { windowCount.value == 1 }
+        _ = tracker.isBlind
+        delays.advance(by: 4)
+        try await Self.waitUntil("the first reconnect window to finish") {
+            tracker.consecutiveUnusableWindows >= 1
+        }
+
+        send(.clockJump(uid: "A"), at: 20)
+        #expect(windowCount.value == 1, "a step inside the second reconnect's settling takes no window")
+
+        now.value = 25
+        delays.advance(by: 6)
+        try await Self.waitUntil("the second reconnect's delayed window") { windowCount.value == 2 }
+        _ = tracker.isBlind
+        delays.advance(by: 4)
+        try await Self.waitUntil("the second reconnect window to finish") {
+            tracker.consecutiveUnusableWindows >= 2
+        }
+
+        send(.clockJump(uid: "A"), at: 30)
+        #expect(windowCount.value == 3, "the second reconnect's own window ends the suppression")
+    }
+
     /// THE DEFECT. The clear used to be measured from the step that declared
     /// the storm rather than from the last step of any kind, so a link stepping
     /// every few seconds — the real bad-link case — cleared on schedule, took an

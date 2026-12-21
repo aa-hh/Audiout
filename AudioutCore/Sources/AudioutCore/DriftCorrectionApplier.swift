@@ -339,12 +339,24 @@ final class DriftCorrectionApplier: @unchecked Sendable {
         slewRemainingMs = [:]
         slewAppliedMs = [:]
         stopTimer()
-        for action in policy.programBecameSilent(appliedSoFarMs: applied) {
+        let actions = policy.programBecameSilent(appliedSoFarMs: applied)
+        for action in actions {
             apply(action, recordEvent: false)
         }
-        // A slew the gap had nothing left to land for never lands at all;
-        // its event must not ride out on that speaker's next correction.
+        // The cleared event must not go out on that speaker's next correction,
+        // and none is sent for a slew the policy had nothing left to land for:
+        // the queued event describes the full correction, not the part that
+        // landed. Such a slew's steps are still committed, so the stored
+        // latency, the stale mark and any verify waiting on it do not depend
+        // on the policy still tracking the correction.
         for uid in applied.keys { correctedEvent[uid] = nil }
+        let landed = Set(actions.compactMap { action -> String? in
+            if case .correct(let correction) = action { return correction.deviceUID }
+            return nil
+        })
+        for uid in applied.keys.sorted() where !landed.contains(uid) {
+            move(uid, byMs: 0, persist: true)
+        }
     }
 
     /// `queue` only.

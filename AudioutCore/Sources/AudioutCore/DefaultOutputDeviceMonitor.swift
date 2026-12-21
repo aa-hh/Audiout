@@ -162,6 +162,9 @@ public final class DefaultOutputDeviceMonitor: @unchecked Sendable {
     /// True while the current settle window's immediate delivery is being withheld. Only ever touched on ``queue``.
     private var leadingHeld = false
 
+    /// True when a hands-free reading was coalesced after this window's immediate delivery, so the trailing delivery must be forced. Only ever touched on ``queue``.
+    private var trailingForced = false
+
     /// A Bluetooth headset in hands-free mode reports 16000 (wideband) or 8000 (narrowband); no ordinary output device sits at or below this.
     private static let handsFreeRateCeiling = 16_000
 
@@ -217,6 +220,7 @@ public final class DefaultOutputDeviceMonitor: @unchecked Sendable {
             pendingFanout = nil
             settleDirty = false
             leadingHeld = false
+            trailingForced = false
             removeListeners()
         }
     }
@@ -303,7 +307,7 @@ public final class DefaultOutputDeviceMonitor: @unchecked Sendable {
     /// A nominal-rate reading at or below 16 kHz on the device last delivered at a
     /// higher rate is a Bluetooth headset entering hands-free mode. It is withheld
     /// for the settle window, so a connect burst that dips and comes straight back
-    /// costs ONE rebuild instead of the four the raw notifications would buy. One
+    /// once costs ONE rebuild, not one per raw notification. One
     /// that outlasts the window is delivered by the trailing edge and rebuilds like
     /// any other rate change. A device-identity change, or any rate above 16 kHz,
     /// inside a held window is delivered at once.
@@ -313,8 +317,13 @@ public final class DefaultOutputDeviceMonitor: @unchecked Sendable {
     /// return to the rate they are already built on nets to "no change" and would
     /// fire nothing — while the transition that started the burst has already
     /// silenced their taps for good. Withholding the reading is safe; withholding
-    /// the rebuild that answers it is not. The hold buys back three of the four
-    /// rebuilds, not all four.
+    /// the rebuild that answers it is not. A single dip-and-return still costs
+    /// that one rebuild.
+    ///
+    /// A hands-free dip that arrives after the window's immediate delivery is
+    /// coalesced like any other reading, but it marks the trailing delivery forced,
+    /// for the same reason. A second dip-and-return costs one more rebuild at the
+    /// window's end.
     ///
     /// The READ stays immediate regardless — ``current`` must never lag, and the
     /// rate listener has to follow an identity change right away or the new
@@ -350,6 +359,12 @@ public final class DefaultOutputDeviceMonitor: @unchecked Sendable {
             settleDirty = false
         } else {
             // Inside the window — coalesce; the trailing edge reconciles.
+            // This dip silences taps the window's earlier delivery already
+            // rebuilt, and a return to the tracked rate would otherwise net to
+            // no change.
+            if !leadingHeld, handsFreeHold(for: live) != nil {
+                trailingForced = true
+            }
             settleDirty = true
         }
         scheduleTrailingFanout()
@@ -387,7 +402,7 @@ public final class DefaultOutputDeviceMonitor: @unchecked Sendable {
             self.pendingFanout = nil
             guard self.settleDirty else { return }
             self.settleDirty = false
-            self.deliverToSubscribers()
+            self.deliverToSubscribers(forcingRebuild: self.trailingForced)
         }
         pendingFanout = item
         queue.asyncAfter(deadline: .now() + settleWindowSeconds, execute: item)
@@ -398,9 +413,11 @@ public final class DefaultOutputDeviceMonitor: @unchecked Sendable {
     /// armed it, so what lands is the value that settled — never an intermediate
     /// one from inside the burst.
     /// - Parameter forcingRebuild: deliver to every subscriber whether or not its
-    ///   tracked values diverge. Only the end of a held hands-free window sets it,
-    ///   for the reason ``handleNotification`` gives: the divergence check cannot
-    ///   see a transition whose reading was deliberately withheld.
+    ///   tracked values diverge. Set by the end of a held hands-free window and by a
+    ///   trailing delivery whose window coalesced a hands-free dip after its
+    ///   immediate delivery, for the reason ``handleNotification`` gives: the
+    ///   divergence check cannot see a transition whose reading was deliberately
+    ///   withheld or coalesced.
     private func deliverToSubscribers(forcingRebuild: Bool = false) {
         let live = latest
 
@@ -431,6 +448,7 @@ public final class DefaultOutputDeviceMonitor: @unchecked Sendable {
         ])
         lastDelivered = live
         leadingHeld = false
+        trailingForced = false
     }
 
     /// Collapse the settle window NOW: if a fan-out is armed, cancel its timer
@@ -452,7 +470,7 @@ public final class DefaultOutputDeviceMonitor: @unchecked Sendable {
             // notification landed after the leading delivery.
             guard settleDirty else { return }
             settleDirty = false
-            deliverToSubscribers()
+            deliverToSubscribers(forcingRebuild: trailingForced)
         }
     }
 

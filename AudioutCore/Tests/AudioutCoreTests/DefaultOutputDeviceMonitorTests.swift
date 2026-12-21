@@ -493,6 +493,33 @@ import CoreAudio
         #expect(recorder.received.first?.nominalRate == 44_100)
     }
 
+    /// Turns red if the trailing delivery is no longer forced after a hands-free
+    /// dip that was coalesced following the window's forced delivery. The second
+    /// dip silences the taps the first return rebuilt, and its return to the
+    /// tracked rate nets to no change, so only a forced trailing delivery
+    /// rebuilds them.
+    @Test func secondHandsFreeDipAfterForcedDeliveryStillRebuilds() {
+        let hal = FakeHAL()
+        hal.rate = 44_100
+        let monitor = DefaultOutputDeviceMonitor(hal: hal, settleWindow: testSettleWindow)
+        let recorder = Recorder(deviceID: 42, rate: 44_100)
+        recorder.attach(to: monitor)
+        monitor.start()
+
+        hal.rate = 16_000; hal.fire(rateSelector)
+        hal.rate = 44_100; hal.fire(rateSelector)
+        #expect(recorder.received.count == 1)
+
+        hal.rate = 16_000; hal.fire(rateSelector)
+        hal.rate = 44_100; hal.fire(rateSelector)
+        #expect(recorder.received.count == 1, "the second dip is coalesced inside the window")
+
+        monitor._drainForTesting()
+        #expect(recorder.received.count == 2,
+                "the trailing edge rebuilds the taps the second dip silenced")
+        #expect(recorder.received.last?.nominalRate == 44_100)
+    }
+
     /// The trailing fan-out work item's block used to read the item itself
     /// (`var item: DispatchWorkItem!` closed over by its own block), so the
     /// item retained itself and never deallocated — one leaked per

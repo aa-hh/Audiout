@@ -288,7 +288,10 @@ public final class CompanionApprovalController {
     }
 
     private func resolvePrompt(clientID: String, clientName: String, allowed: Bool) {
-        if allowed {
+        // A late answer to a withdrawn prompt also answers the phone's
+        // re-queued request, so its queued prompt must not open later.
+        promptQueue.removeAll { $0.clientID == clientID }
+        if allowed, !approvals.contains(where: { $0.clientID == clientID }) {
             let timestamp = now()
             approvals.append(CompanionApproval(
                 clientID: clientID, lastKnownName: clientName, firstSeen: timestamp, lastSeen: timestamp))

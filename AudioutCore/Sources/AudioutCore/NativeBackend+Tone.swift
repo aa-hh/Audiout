@@ -1121,9 +1121,11 @@ extension NativeBackend {
                 // holds refuses fast. The slow case reads `.unknown` — headline
                 // "Couldn't connect", matching AirPlay's generic failure
                 // (owner's call, 2026-08-07) — rather than the
-                // AirPlay-flavored `.timedOut`.
+                // AirPlay-flavored `.timedOut`. `no_audio_endpoint` means the
+                // baseband open succeeded, so no other host refused it, and it
+                // reads `.unknown` whatever its elapsed.
                 let cause: ConnectionFailure.Cause =
-                    (reason == "timeout" || elapsed >= 10) ? .unknown : .connectedElsewhere
+                    (reason == "timeout" || reason == "no_audio_endpoint" || elapsed >= 10) ? .unknown : .connectedElsewhere
                 self.setConnectionState(.failed(ConnectionFailure(
                     cause: cause,
                     detail: "\(reason) after \(String(format: "%.1f", elapsed))s")), for: id)

@@ -176,6 +176,20 @@ import Testing
         #expect(Device.bluetoothProductModel(forName: "Kitchen") == nil)
     }
 
+    /// Turns red if the `#N` numbering is folded into the product phrase again,
+    /// so "AirPods #3" reads as the third generation.
+    @Test func anOwnersNumberingIsNotAGeneration() {
+        #expect(Device.bluetoothProductSymbol(forName: "Alec's AirPods #3") == "airpods")
+        #expect(Device.bluetoothProductModel(forName: "Alec's AirPods #3") == "airpods")
+        #expect(Device.bluetoothProductSymbol(forName: "Alec's AirPods #4") == "airpods")
+        #expect(Device.bluetoothProductSymbol(forName: "AirPods (3rd generation) #2") == "airpods.gen3")
+        #expect(Device.bluetoothProductModel(forName: "AirPods (3rd generation) #2") == "airpods3")
+        #expect(Device.bluetoothProductModel(forName: "AirPods #2 Pro") == "airpods")
+        #expect(Device.bluetoothProductModel(forName: "JBL\nFlip") == "jblflip")
+        #expect(Device.bluetoothProductSymbol(forName: "AirPods\nPro") == "airpodspro")
+        #expect(Device.bluetoothProductSymbol(forName: "AirPods\r#2 Pro") == "airpods")
+    }
+
     /// Turns red if an advertised model stops being trimmed or capped — a
     /// receiver advertising padding or a paragraph would otherwise put either
     /// straight into an analytics property.

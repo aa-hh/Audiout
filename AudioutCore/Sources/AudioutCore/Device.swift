@@ -230,7 +230,9 @@ public struct Device: Identifiable, Equatable, Sendable {
     ///
     /// Phrases are matched against the name with everything but letters and
     /// digits removed, because people rename their speakers: the pair this was
-    /// written for is called "My AirPods Pro #2". Only the product phrase
+    /// written for is called "My AirPods Pro #2". A `#` followed by digits is the
+    /// owner's numbering and is cut out before matching, so "AirPods #3" is not
+    /// the third generation. Only the product phrase
     /// is ever matched — Apple does not translate these, while the words the
     /// owner puts around them can be any language.
     ///
@@ -255,12 +257,32 @@ public struct Device: Identifiable, Equatable, Sendable {
         ("beatsx", "beats.earphones"),
     ]
 
+    /// The folded pieces of `name` that a product phrase may sit in. A "#3"
+    /// after the product is the owner's count of pairs, not a generation, so
+    /// the name is cut there and a phrase must sit inside one piece.
+    static func bluetoothNamePieces(_ name: String) -> [String] {
+        let fold = { (piece: Substring) -> String in
+            piece.lowercased().filter { $0.isLetter || $0.isNumber }
+        }
+        var pieces: [String] = []
+        var searchStart = name.startIndex
+        while let match = name.range(of: #"#\s*\d+"#, options: .regularExpression,
+                                     range: searchStart..<name.endIndex) {
+            pieces.append(fold(name[searchStart..<match.lowerBound]))
+            searchStart = match.upperBound
+        }
+        pieces.append(fold(name[searchStart..<name.endIndex]))
+        return pieces
+    }
+
     /// The product glyph `name` earns, or `nil` when nothing in it names a
     /// model — which is every device this table does not know, and the reason
     /// the caller still has the device-class routing under it.
     static func bluetoothProductSymbol(forName name: String) -> String? {
-        let folded = name.lowercased().filter { $0.isLetter || $0.isNumber }
-        return bluetoothProductGlyphs.first { folded.contains($0.phrase) }?.symbol
+        let pieces = bluetoothNamePieces(name)
+        return bluetoothProductGlyphs.first { entry in
+            pieces.contains { $0.contains(entry.phrase) }
+        }?.symbol
     }
 
     /// Product phrases a Bluetooth name can be matched against when the
@@ -289,8 +311,10 @@ public struct Device: Identifiable, Equatable, Sendable {
     /// Same fold as ``bluetoothProductSymbol(forName:)``, so punctuation,
     /// spacing and case in "Alec's JBL Flip 6" cannot hide the product.
     static func bluetoothProductModel(forName name: String) -> String? {
-        let folded = name.lowercased().filter { $0.isLetter || $0.isNumber }
-        return bluetoothProductModels.first { folded.contains($0) }
+        let pieces = bluetoothNamePieces(name)
+        return bluetoothProductModels.first { phrase in
+            pieces.contains { $0.contains(phrase) }
+        }
     }
 
     /// An advertised model string as ``model`` may carry it: trimmed, absent

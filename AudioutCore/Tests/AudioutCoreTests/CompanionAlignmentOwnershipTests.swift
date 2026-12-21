@@ -66,7 +66,7 @@ import Testing
         let owner = CompanionAlignmentOwnership()
         let audition = claimedAudition(owner)
 
-        #expect(owner.takeProbeForReport(targetID: target) == nil,
+        #expect(owner.takeProbeForReport(targetID: target, clientID: phoneA) == .noProbe,
                 "a measurement report finds no probe owner here")
         #expect(owner.release(targetID: target, kind: .probe, requestID: audition.requestID) == false)
         #expect(owner.release(targetID: target, kind: .demo, requestID: audition.requestID) == false)
@@ -78,6 +78,25 @@ import Testing
         #expect(owner.release(targetID: target, kind: .audition, requestID: audition.requestID) == true,
                 "only the matching kind and token retire the owner")
         #expect(owner.current(targetID: target) == nil)
+    }
+
+    /// Turns red if `takeProbeForReport` takes a probe owner without comparing
+    /// the reporting client to it.
+    @Test func aReportFromAnotherPhoneLeavesTheProbeOwner() {
+        let owner = CompanionAlignmentOwnership()
+        let claim = owner.claim(targetID: target, clientID: phoneA, kind: .probe,
+                                referenceID: nil, leaseDeadline: nil)
+        guard case .fresh(let probe) = claim else { Issue.record("expected fresh"); return }
+        let refusal = CompanionAlignmentOwnership.ProbeReport.refused(
+            "Another phone is using these speaker clicks.")
+
+        #expect(owner.takeProbeForReport(targetID: target, clientID: phoneB) == refusal)
+        #expect(owner.current(targetID: target) == probe)
+        #expect(owner.takeProbeForReport(targetID: target, clientID: nil) == refusal)
+        #expect(owner.current(targetID: target) == probe)
+        #expect(owner.takeProbeForReport(targetID: target, clientID: phoneA) == .taken(phoneA))
+        #expect(owner.current(targetID: target) == nil)
+        #expect(owner.takeProbeForReport(targetID: target, clientID: phoneB) == .noProbe)
     }
 
     /// Giving a claim back because the backend refused the work must give back

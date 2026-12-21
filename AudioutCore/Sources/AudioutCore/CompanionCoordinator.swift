@@ -1162,7 +1162,7 @@ public final class CompanionCoordinator {
                     .cancelCompanionAlignmentProbe(targetID: targetID)
                 return nil
             },
-            reportMeasurement: { [weak self] targetID, offsetMs, confidence in
+            reportMeasurement: { [weak self] targetID, offsetMs, confidence, clientID in
                 // `confidence` rides the wire for the PHONE's own gate — it
                 // decides whether a recording was clean enough to report at
                 // all. A measurement that arrives has already passed that, and
@@ -1172,7 +1172,13 @@ public final class CompanionCoordinator {
                     return "This Mac can't measure speaker timing."
                 }
                 if let busy = self.legacyAlignmentRefusal(targetID: targetID) { return busy }
-                let clientID = self.alignmentOwners.takeProbeForReport(targetID: targetID)
+                let addressee: UUID?
+                switch self.alignmentOwners.takeProbeForReport(
+                    targetID: targetID, clientID: clientID) {
+                case .refused(let reason): return reason
+                case .taken(let id): addressee = id
+                case .noProbe: addressee = nil
+                }
                 switch bt.applyCompanionAlignmentMeasurement(
                     targetID: targetID, offsetMs: offsetMs, confidence: confidence) {
                 case .refused(let reason):
@@ -1181,7 +1187,7 @@ public final class CompanionCoordinator {
                     // Enqueued on the server queue before this command's own
                     // reply is, so it reaches the phone first — but the phone
                     // does not lean on that order.
-                    if let clientID {
+                    if let addressee {
                         // Read back rather than returned: the row's source is
                         // the timing module's to decide, and reading it here
                         // is what keeps this message and the snapshot that
@@ -1190,7 +1196,7 @@ public final class CompanionCoordinator {
                             deviceID: targetID, measuredMs: measuredMs,
                             correctedMs: correctedMs,
                             source: bt.btAlignmentReport(forDevice: targetID)?.source?.rawValue,
-                            to: clientID)
+                            to: addressee)
                     }
                     // T16: `correctedMs` already carries how far this
                     // measurement moved the stored latency — 0 when it left

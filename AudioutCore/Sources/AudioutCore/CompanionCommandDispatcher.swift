@@ -37,7 +37,8 @@ public struct CompanionAlignmentActions {
     /// owner's own exit, and without the id one phone's cancel can end
     /// another phone's run.
     public var cancelProbe: (_ targetID: String, _ clientID: UUID?) -> String?
-    public var reportMeasurement: (_ targetID: String, _ offsetMs: Double, _ confidence: Double) -> String?
+    /// Carries the asking client because a report is the probe owner's to make.
+    public var reportMeasurement: (_ targetID: String, _ offsetMs: Double, _ confidence: Double, _ clientID: UUID?) -> String?
     public var setTick: (_ targetID: String, _ active: Bool, _ clientID: UUID?) -> String?
     public var nudgeTrim: (_ targetID: String, _ deltaMs: Double) -> String?
     public var revertNudge: (_ targetID: String) -> String?
@@ -48,7 +49,7 @@ public struct CompanionAlignmentActions {
         prepareProbe: @escaping (String, String?, UUID?) -> String?,
         startProbe: @escaping (String, String?, UUID?) -> String?,
         cancelProbe: @escaping (String, UUID?) -> String?,
-        reportMeasurement: @escaping (String, Double, Double) -> String?,
+        reportMeasurement: @escaping (String, Double, Double, UUID?) -> String?,
         setTick: @escaping (String, Bool, UUID?) -> String?,
         nudgeTrim: @escaping (String, Double) -> String?,
         revertNudge: @escaping (String) -> String?,
@@ -345,7 +346,7 @@ public final class CompanionCommandDispatcher {
                 return .refused("That measurement isn't a usable number.")
             }
             return alignment(targetID) { actions, id in
-                actions.reportMeasurement(id, offsetMs, confidence)
+                actions.reportMeasurement(id, offsetMs, confidence, clientID)
             }
 
         case .setAlignmentTick(let targetID, let active, _):

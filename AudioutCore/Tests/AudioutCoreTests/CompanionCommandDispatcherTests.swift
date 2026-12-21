@@ -34,7 +34,7 @@ import AudioutProtocol
                 seen.calls.append((targetID, clientID))
                 return nil
             },
-            reportMeasurement: { _, _, _ in nil },
+            reportMeasurement: { _, _, _, _ in nil },
             setTick: { _, _, _ in nil },
             nudgeTrim: { _, _ in nil },
             revertNudge: { _ in nil },
@@ -51,6 +51,35 @@ import AudioutProtocol
                 "the wiring layer needs the caller to refuse another phone's cancel")
     }
 
+    /// Turns red if the dispatcher drops the client before `reportMeasurement`,
+    /// leaving the wiring layer unable to refuse a report from a non-owner.
+    @Test func reportMeasurementReceivesTheAskingClient() async throws {
+        let seen = DispatcherCancelSpy()
+        let actions = CompanionAlignmentActions(
+            prepareProbe: { _, _, _ in nil },
+            startProbe: { _, _, _ in nil },
+            cancelProbe: { _, _ in nil },
+            reportMeasurement: { targetID, _, _, clientID in
+                seen.calls.append((targetID, clientID))
+                return nil
+            },
+            setTick: { _, _, _ in nil },
+            nudgeTrim: { _, _ in nil },
+            revertNudge: { _ in nil },
+            clearTuning: { _ in nil },
+            playDemo: { _, _ in nil })
+        let context = try await makeContext(alignmentActions: actions)
+        let phone = UUID()
+        let result = context.dispatcher.execute(
+            .reportAlignmentMeasurement(targetID: "speaker-1", offsetMs: 42, confidence: 10),
+            clientID: phone)
+        #expect(result.applied)
+        #expect(seen.calls.count == 1)
+        #expect(seen.calls.first?.0 == "speaker-1")
+        #expect(seen.calls.first?.1 == phone,
+                "the wiring layer needs the caller to refuse another phone's report")
+    }
+
     /// Turns red if the dispatcher drops the reference the phone named
     /// before it reaches the wiring layer's `startProbe`.
     @Test func startProbeReceivesTheNamedReference() async throws {
@@ -62,7 +91,7 @@ import AudioutProtocol
                 return nil
             },
             cancelProbe: { _, _ in nil },
-            reportMeasurement: { _, _, _ in nil },
+            reportMeasurement: { _, _, _, _ in nil },
             setTick: { _, _, _ in nil },
             nudgeTrim: { _, _ in nil },
             revertNudge: { _ in nil },
@@ -89,7 +118,7 @@ import AudioutProtocol
             },
             startProbe: { _, _, _ in nil },
             cancelProbe: { _, _ in nil },
-            reportMeasurement: { _, _, _ in nil },
+            reportMeasurement: { _, _, _, _ in nil },
             setTick: { _, _, _ in nil },
             nudgeTrim: { _, _ in nil },
             revertNudge: { _ in nil },

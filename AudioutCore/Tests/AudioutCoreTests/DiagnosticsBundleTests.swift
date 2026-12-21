@@ -94,5 +94,30 @@ extension SerializedSharedState {
             let text = DiagnosticsBundle.redacted("saved at \(home)/Library/Logs/Audiout/x.log", home: home)
             #expect(text == "saved at ~/Library/Logs/Audiout/x.log")
         }
+
+        /// Turns red if `stage` copies a log file without passing it through `redacted`.
+        @Test func copiedLogsHaveHomeRedacted() throws {
+            let (logs, stores) = try seededDirectories()
+            let home = scratchDir.appendingPathComponent("Users/someone").path
+            try "{\"evt\":\"eq_save_failed\",\"error\":\"NSFilePath=\(home)/Library/Application Support/Audiout/device-eq.json\"}\n"
+                .write(to: logs.appendingPathComponent(Telemetry.fileName), atomically: true, encoding: .utf8)
+            try "[raop] opened \(home)/Library/Logs/Audiout/engine.log\n"
+                .write(to: logs.appendingPathComponent("engine.log"), atomically: true, encoding: .utf8)
+            var rotated = Data("[raop] old \(home)/Library/x".utf8)
+            rotated.append(0xFF)
+            rotated.append(0x0A)
+            try rotated.write(to: logs.appendingPathComponent("engine.log.1"))
+
+            let staging = scratchDir.appendingPathComponent("staging")
+            try DiagnosticsBundle.stage(into: staging, snapshot: seededSnapshot(),
+                                        logsDirectory: logs, storesDirectory: stores, home: home)
+
+            for name in [Telemetry.fileName, "engine.log", "engine.log.1"] {
+                let text = String(decoding: try Data(contentsOf: staging.appendingPathComponent(name)),
+                                  as: UTF8.self)
+                #expect(!text.contains(home), "\(name) carries the home directory path")
+                #expect(text.contains("~/Library"))
+            }
+        }
     }
 }

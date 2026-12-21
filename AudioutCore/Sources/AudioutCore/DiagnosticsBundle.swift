@@ -17,8 +17,8 @@ import OSLog
 /// cleartext: the user chooses to send this file, and names are what make a
 /// failure legible. The licence key, the companion token and any path under
 /// the home directory never go in — ``StateSnapshot`` is built from typed fields,
-/// not by dumping stores, and every text file this type writes has the home
-/// directory replaced with `~`.
+/// not by dumping stores, and every text file this type writes, and every log
+/// file it copies, has the home directory replaced with `~`.
 public enum DiagnosticsBundle {
 
     /// The store files copied verbatim. `companion-approvals.json` is left
@@ -28,7 +28,8 @@ public enum DiagnosticsBundle {
         "bt-sync-trims.json", "app-routes.json", "device-icons.json",
     ]
 
-    /// Copied from the logs directory when present.
+    /// Copied from the logs directory when present, with the home directory
+    /// replaced by `~`.
     public static let logFileNames = [
         Telemetry.fileName, Telemetry.rotatedFileName, "engine.log", "engine.log.1",
     ]
@@ -139,11 +140,17 @@ public enum DiagnosticsBundle {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try encoder.encode(snapshot).write(to: directory.appendingPathComponent("snapshot.json"))
 
-        for (source, names) in [(logsDirectory, logFileNames), (storesDirectory, storeFileNames)] {
+        for (source, names, isLog) in [(logsDirectory, logFileNames, true), (storesDirectory, storeFileNames, false)] {
             for name in names {
                 let from = source.appendingPathComponent(name)
                 guard fm.fileExists(atPath: from.path) else { continue }
-                try? fm.copyItem(at: from, to: directory.appendingPathComponent(name))
+                if isLog {
+                    guard let data = try? Data(contentsOf: from) else { continue }
+                    try? redacted(String(decoding: data, as: UTF8.self), home: home)
+                        .write(to: directory.appendingPathComponent(name), atomically: true, encoding: .utf8)
+                } else {
+                    try? fm.copyItem(at: from, to: directory.appendingPathComponent(name))
+                }
             }
         }
 

@@ -288,6 +288,47 @@ import Testing
         #expect(room.observedErrorMs("bt") == 0)
     }
 
+    // Turns red if the in-gap branch of `DriftCorrectionApplier.apply(_:kind:recordEvent:)`
+    // stops clearing that speaker's running slew, so the old remainder keeps
+    // stepping after the in-gap move once music resumes.
+    @Test func anInGapCorrectionCancelsTheSpeakersRunningSlew() {
+        let room = Room(["bt": .init(measuredLatencyMs: 100, trueLatencyMs: 130)])
+        let slew = DriftCorrectionApplierSinkTests.RenderLoopSlewClock()
+        let verifyClock = ManualDelayClock()
+        // Question 1 first decide, 2 inline step, 3-5 manual steps, 6 second decide (the gap), 7 on music again.
+        let first = Silence(silentFromCall: 6)
+        let second = Silence(silentFromCall: 7)
+        let applier = DriftCorrectionApplier(
+            isBluetooth: { _ in true },
+            currentLatencyMs: { room.measuredLatencyMs($0) },
+            writeLatencyMs: { ms, uid, persist in room.write(ms, uid, persist) },
+            markCalibrationStale: { room.recordStale($0) },
+            programIsSilent: {
+                let a = first.ask()
+                let b = second.ask()
+                return a && !b
+            },
+            scheduleVerify: { _ in },
+            verifyClock: verifyClock.clock,
+            slewClock: slew.clock)
+
+        applier.handle([observation("bt", room.observedErrorMs("bt"))])
+        slew.waitForFirstStep(of: applier)
+        for _ in 0..<3 { slew.step() }
+        #expect(room.measuredLatencyMs("bt") == 104)
+
+        applier.handle([observation("bt", room.observedErrorMs("bt"))])
+        drain(applier)
+        #expect(room.measuredLatencyMs("bt") == 130)
+        for _ in 0..<30 { slew.step() }
+
+        #expect(room.measuredLatencyMs("bt") == 130)
+        #expect(room.observedErrorMs("bt") == 0)
+        #expect(room.allWrites.map(\.ms) == [101, 102, 103, 104, 130])
+        #expect(room.allWrites.map(\.persist) == [false, false, false, false, true])
+        #expect(room.staleMarks == ["bt"])
+    }
+
     // Turns red if a slew interrupted by silence keeps stepping through the
     // gap instead of landing the rest at once, which is the whole reason to
     // prefer a gap: the move is inaudible there.

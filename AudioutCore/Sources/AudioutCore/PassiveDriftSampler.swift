@@ -306,8 +306,22 @@ public struct PassiveDriftSampler: Sendable {
             if inside.count == 1 { solePeak[b] = inside[0] }
         }
         let claimants = Dictionary(grouping: solePeak.keys) { solePeak[$0]! }
-        guard let (peak, indices) = claimants.first(where: { $0.value.count > 1 }) else { return nil }
+        guard let (peak, indices) = claimants.first(where: {
+            $0.value.count > 1 && !anchorIsNearest(toDelayMs: peaks[$0.key].delayMs)
+        }) else { return nil }
         return (indices.sorted(), peaks[peak].delayMs)
+    }
+
+    /// True when the nearest baseline to this delay is an anchor, strictly
+    /// nearer than every Bluetooth baseline. Such a peak is the anchor's own
+    /// arrival, the mic reference and never a Bluetooth sync point; a tie goes
+    /// to Bluetooth.
+    private func anchorIsNearest(toDelayMs delayMs: Double) -> Bool {
+        let anchors = baselines.filter { $0.isAnchor }.map { abs(delayMs - $0.expectedDelayMs) }
+        let speakers = baselines.filter { !$0.isAnchor }.map { abs(delayMs - $0.expectedDelayMs) }
+        guard let nearestAnchor = anchors.min() else { return false }
+        guard let nearestSpeaker = speakers.min() else { return true }
+        return nearestAnchor < nearestSpeaker
     }
 
     private mutating func shiftBaselines(by ms: Double) {

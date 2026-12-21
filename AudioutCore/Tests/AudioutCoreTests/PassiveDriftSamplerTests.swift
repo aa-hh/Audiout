@@ -159,6 +159,32 @@ import Testing
                 "the mic offset is folded into the baselines")
     }
 
+    // Turns red if mergedArrival stops checking that the sole peak's nearest baseline is a Bluetooth speaker, so an AirPlay anchor's own arrival moves the Bluetooth baselines onto it.
+    @Test func anAnchorsOwnArrivalIsNotTakenAsAMergedBluetoothArrival() {
+        var sampler = Self.sampler([
+            Self.bluetooth("A", 60),
+            .init(deviceUID: "homepod", kind: .homePod, expectedDelayMs: 80),
+            Self.bluetooth("B", 100),
+        ])
+        let outcome = Self.analyze(&sampler, delaysMs: [80])
+        #expect(outcome == .observations([]))
+        #expect(abs((sampler.baselines.first { $0.deviceUID == "A" }?.expectedDelayMs ?? 0) - 60) < 2)
+        #expect(abs((sampler.baselines.first { $0.deviceUID == "B" }?.expectedDelayMs ?? 0) - 100) < 2)
+
+        var bluetoothOnly = Self.sampler([
+            Self.bluetooth("A", 60),
+            Self.bluetooth("B", 80),
+            .init(deviceUID: "homepod", kind: .homePod, expectedDelayMs: 180),
+        ])
+        let merged = Self.analyze(&bluetoothOnly, delaysMs: [55, 180])
+        guard case .merged(let deviceUIDs, let delayMs) = merged else {
+            Issue.record("expected a merged arrival, got \(merged)")
+            return
+        }
+        #expect(deviceUIDs == ["A", "B"])
+        #expect(abs(delayMs - 55) < 2)
+    }
+
     /// THE DEFECT (spec decision 8). The Mac has no motion sensor, so a mic
     /// that was moved looks exactly like every speaker jumping at once. Acting
     /// on it would trim every speaker by the mic's displacement and leave the

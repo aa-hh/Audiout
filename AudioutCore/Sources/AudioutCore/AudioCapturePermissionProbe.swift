@@ -229,6 +229,47 @@ public final class CoreAudioTonePermissionProbe: AudioCapturePermissionProbing, 
         return storedIdentity != currentIdentity
     }
 
+    /// The peak |sample| of the tap's buffers in one IOProc delivery, or 0 when
+    /// they hold nothing. The aggregate's input list can also carry the output
+    /// sub-device's own input (mic) streams. Their position relative to the tap
+    /// is not assumed: the tap is identified by channel layout, as the buffers
+    /// left over when `subDeviceInputChannels` matches exactly one end of the
+    /// list. When the layout does not single out the tap (no sub-device input,
+    /// or a match at both ends or at neither) every buffer is scanned.
+    static func tapPeak(
+        in buffers: UnsafeMutableAudioBufferListPointer,
+        subDeviceInputChannels: [UInt32]
+    ) -> Float {
+        let bufferCount = buffers.count
+        let subCount = subDeviceInputChannels.count
+        var range = 0..<bufferCount
+        if subCount > 0, bufferCount > subCount {
+            var leads = true
+            var trails = true
+            for (offset, channels) in subDeviceInputChannels.enumerated() {
+                if buffers[offset].mNumberChannels != channels { leads = false }
+                if buffers[bufferCount - subCount + offset].mNumberChannels != channels { trails = false }
+            }
+            if leads && !trails {
+                range = subCount..<bufferCount
+            } else if trails && !leads {
+                range = 0..<(bufferCount - subCount)
+            }
+        }
+        var peak: Float = 0
+        for index in range {
+            let buffer = buffers[index]
+            guard let base = buffer.mData else { continue }
+            let count = Int(buffer.mDataByteSize) / MemoryLayout<Float>.size
+            let samples = base.assumingMemoryBound(to: Float.self)
+            for i in 0..<count {
+                let a = abs(samples[i])
+                if a > peak { peak = a }
+            }
+        }
+        return peak
+    }
+
     /// A stable fingerprint for the CURRENTLY RUNNING binary's code identity:
     /// the cdhash, the same identity macOS pins a TCC grant to (see the "TCC
     /// grants cdhash-pinned on ad-hoc builds" note this bug matches). It is
@@ -448,7 +489,8 @@ private final class TonePlayer: @unchecked Sendable {
 /// A process tap of ONLY this process, wrapped in a private aggregate device
 /// pinned to the default output — the same recipe ``CoreAudioSystemTap`` uses,
 /// but scoped to us, muted, and reduced to "what's the peak level?". No engine
-/// sink, no format conversion; the IOProc just tracks the largest |sample| seen.
+/// sink, no format conversion; the IOProc just tracks the largest |sample| in
+/// the tap's buffers.
 @available(macOS 14.2, *)
 private final class SelfProcessTap: @unchecked Sendable {
 
@@ -488,7 +530,9 @@ private final class SelfProcessTap: @unchecked Sendable {
 
         // Aggregate pinned to the default OUTPUT device (never the alert-sound
         // "system output" — the same selector-choice warning as CoreAudioSystemTap).
-        guard let outputUID = try? Self.defaultOutputUID() else { return false }
+        guard let outputDeviceID = try? CoreAudioSystemTap.defaultOutputDeviceID(),
+              let outputUID = try? CoreAudioSystemTap.readDeviceUID(outputDeviceID) else { return false }
+        let subDeviceInputChannels = Self.inputBufferChannels(outputDeviceID)
         let aggregateUID = UUID().uuidString
         let description: [String: Any] = [
             kAudioAggregateDeviceNameKey as String:          "SetupProbe-Audiout",
@@ -514,22 +558,14 @@ private final class SelfProcessTap: @unchecked Sendable {
         }
         self.aggregateID = newAggregateID
 
-        // IOProc: track the peak |sample| across delivered Float32 buffers.
+        // IOProc: track the peak |sample| of the tap's Float32 buffers (see `tapPeak`).
         var newProcID: AudioDeviceIOProcID?
         let queue = DispatchQueue(label: "com.airplaycontroller.setup.probe", qos: .userInitiated)
-        let err = AudioDeviceCreateIOProcIDWithBlock(&newProcID, aggregateID, queue) { [weak self] _, inInputData, _, _, _ in
+        let err = AudioDeviceCreateIOProcIDWithBlock(&newProcID, aggregateID, queue) { [weak self, subDeviceInputChannels] _, inInputData, _, _, _ in
             guard let self else { return }
             let listPtr = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: inInputData))
-            var localPeak: Float = 0
-            for buffer in listPtr {
-                guard let base = buffer.mData else { continue }
-                let count = Int(buffer.mDataByteSize) / MemoryLayout<Float>.size
-                let samples = base.assumingMemoryBound(to: Float.self)
-                for i in 0..<count {
-                    let a = abs(samples[i])
-                    if a > localPeak { localPeak = a }
-                }
-            }
+            let localPeak = CoreAudioTonePermissionProbe.tapPeak(
+                in: listPtr, subDeviceInputChannels: subDeviceInputChannels)
             if localPeak > 0 {
                 self.peakLock.withLock { if localPeak > self._peak { self._peak = localPeak } }
             }
@@ -561,12 +597,24 @@ private final class SelfProcessTap: @unchecked Sendable {
         }
     }
 
-    /// The default OUTPUT device's UID (reuses ``CoreAudioSystemTap``'s proven
-    /// reads — same module — so the tap-follows-default-output house rule stays
-    /// in exactly one place).
-    private static func defaultOutputUID() throws -> String {
-        let deviceID = try CoreAudioSystemTap.defaultOutputDeviceID()
-        return try CoreAudioSystemTap.readDeviceUID(deviceID)
+    /// Each input buffer's channel count, in order, from the device's
+    /// `kAudioDevicePropertyStreamConfiguration` (input scope); an unreadable
+    /// device reads as "no input streams" (`[]`).
+    private static func inputBufferChannels(_ deviceID: AudioObjectID) -> [UInt32] {
+        guard deviceID != kAudioObjectUnknown else { return [] }
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyStreamConfiguration,
+            mScope: kAudioObjectPropertyScopeInput,
+            mElement: kAudioObjectPropertyElementMain)
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(deviceID, &address, 0, nil, &size) == noErr,
+              Int(size) >= MemoryLayout<AudioBufferList>.size else { return [] }
+        let raw = UnsafeMutableRawPointer.allocate(
+            byteCount: Int(size), alignment: MemoryLayout<AudioBufferList>.alignment)
+        defer { raw.deallocate() }
+        guard AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, raw) == noErr else { return [] }
+        let list = UnsafeMutableAudioBufferListPointer(raw.assumingMemoryBound(to: AudioBufferList.self))
+        return list.map { $0.mNumberChannels }
     }
 }
 

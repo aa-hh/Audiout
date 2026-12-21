@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 import Foundation
+import CoreAudio
 import Testing
 @testable import AudioutCore
 
@@ -89,5 +90,77 @@ import Testing
     @Test func granted_bothIdentitiesNil_runsTheFunctionalProbe() {
         #expect(CoreAudioTonePermissionProbe.shouldRunFunctionalProbe(
             tccStatus: .granted, storedIdentity: nil, currentIdentity: nil))
+    }
+
+    // MARK: - Tap peak scan
+
+    /// Turns red if `tapPeak` counts the output sub-device's own input (mic)
+    /// buffer, which reads room noise as a granted capture.
+    @available(macOS 14.2, *)
+    @Test func micNoiseBesideSilentTap_readsZeroPeak_inEitherStreamOrder() {
+        let mic = (channels: UInt32(1), samples: [Float](repeating: 0.03, count: 512))
+        let tap = (channels: UInt32(2), samples: [Float](repeating: 0, count: 1024))
+        #expect(Self.tapPeak(of: [mic, tap], subDeviceInputChannels: [1]) == 0)
+        #expect(Self.tapPeak(of: [tap, mic], subDeviceInputChannels: [1]) == 0)
+    }
+
+    /// Turns red if `tapPeak` scans the sub-device's buffers instead of the
+    /// tap's, which reads a real grant as denied.
+    @available(macOS 14.2, *)
+    @Test func toneInTap_isRead_whenSubDeviceMicIsSilent_inEitherStreamOrder() {
+        let mic = (channels: UInt32(1), samples: [Float](repeating: 0, count: 512))
+        let tap = (channels: UInt32(2), samples: [Float](repeating: 0.1, count: 1024))
+        #expect(Self.tapPeak(of: [mic, tap], subDeviceInputChannels: [1]) == Float(0.1))
+        #expect(Self.tapPeak(of: [tap, mic], subDeviceInputChannels: [1]) == Float(0.1))
+    }
+
+    /// Turns red if `tapPeak` drops a buffer when the channel layout cannot
+    /// tell the tap from the sub-device, which could hide the tone and read a
+    /// real grant as denied.
+    @available(macOS 14.2, *)
+    @Test func layoutThatDoesNotSingleOutTheTap_scansEveryBuffer() {
+        let silentStereo = (channels: UInt32(2), samples: [Float](repeating: 0, count: 1024))
+        let toneStereo = (channels: UInt32(2), samples: [Float](repeating: 0.1, count: 1024))
+        let silentMono = (channels: UInt32(1), samples: [Float](repeating: 0, count: 512))
+        #expect(Self.tapPeak(of: [silentStereo, toneStereo], subDeviceInputChannels: [2]) == Float(0.1))
+        #expect(Self.tapPeak(of: [toneStereo, silentStereo], subDeviceInputChannels: [2]) == Float(0.1))
+        #expect(Self.tapPeak(of: [toneStereo], subDeviceInputChannels: []) == Float(0.1))
+        #expect(Self.tapPeak(of: [silentMono, toneStereo], subDeviceInputChannels: [4]) == Float(0.1))
+    }
+
+    /// Builds an AudioBufferList over `buffers` (each sample array kept alive
+    /// for the whole call) and returns `tapPeak` of it.
+    @available(macOS 14.2, *)
+    private static func tapPeak(
+        of buffers: [(channels: UInt32, samples: [Float])],
+        subDeviceInputChannels: [UInt32]
+    ) -> Float {
+        let storage = buffers.map { $0.samples }
+        let abl = AudioBufferList.allocate(maximumBuffers: buffers.count)
+        defer { free(abl.unsafeMutablePointer) }
+        return fill(abl, from: storage, channels: buffers.map { $0.channels }, at: 0) {
+            CoreAudioTonePermissionProbe.tapPeak(in: abl, subDeviceInputChannels: subDeviceInputChannels)
+        }
+    }
+
+    /// Points `abl[index...]` at `storage[index...]` one nested
+    /// `withUnsafeMutableBufferPointer` at a time, so every pointer is valid
+    /// when `body` runs.
+    private static func fill(
+        _ abl: UnsafeMutableAudioBufferListPointer,
+        from storage: [[Float]],
+        channels: [UInt32],
+        at index: Int,
+        body: () -> Float
+    ) -> Float {
+        guard index < storage.count else { return body() }
+        var samples = storage[index]
+        return samples.withUnsafeMutableBufferPointer { pointer in
+            abl[index] = AudioBuffer(
+                mNumberChannels: channels[index],
+                mDataByteSize: UInt32(pointer.count * MemoryLayout<Float>.size),
+                mData: pointer.baseAddress)
+            return fill(abl, from: storage, channels: channels, at: index + 1, body: body)
+        }
     }
 }

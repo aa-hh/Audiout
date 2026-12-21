@@ -227,6 +227,51 @@ import Testing
         #expect(withdrawn.isEmpty)
     }
 
+    /// Turns red if `resolvePrompt` stops removing the answered phone's entry
+    /// from `promptQueue`.
+    @Test func lateAnswerToAWithdrawnPromptClearsThePhonesRequeuedEntry() throws {
+        var jobs: [@MainActor () -> Void] = []
+        let controller = CompanionApprovalController(store: makeStore(),
+                                                     schedule: { _, job in jobs.append(job) })
+        var responders: [(Bool) -> Void] = []
+        controller.presentPrompt = { _, _, _, respond in responders.append(respond) }
+        controller.withdrawPrompt = { _ in }
+
+        controller.handleRequest(clientID: Self.phoneID, clientName: "iPhone", pairingCode: "123456") { _ in }
+        controller.abandonRequest(clientID: Self.phoneID)
+        var second: [CompanionServer.ApprovalDecision] = []
+        controller.handleRequest(clientID: Self.phoneID, clientName: "iPhone", pairingCode: "123456") { second.append($0) }
+
+        responders[0](true)
+        #expect(second == [.pending, .approved])
+        for job in jobs { job() }
+        #expect(responders.count == 1)
+        #expect(controller.approvals.count == 1)
+    }
+
+    /// Turns red if `resolvePrompt` appends a record for a clientID already
+    /// in `approvals`.
+    @Test func lateAllowAfterTheReopenedPromptWasAllowedKeepsOneRecord() throws {
+        var jobs: [@MainActor () -> Void] = []
+        let controller = CompanionApprovalController(store: makeStore(),
+                                                     schedule: { _, job in jobs.append(job) })
+        var responders: [(Bool) -> Void] = []
+        controller.presentPrompt = { _, _, _, respond in responders.append(respond) }
+        controller.withdrawPrompt = { _ in }
+
+        controller.handleRequest(clientID: Self.phoneID, clientName: "iPhone", pairingCode: "123456") { _ in }
+        controller.abandonRequest(clientID: Self.phoneID)
+        var second: [CompanionServer.ApprovalDecision] = []
+        controller.handleRequest(clientID: Self.phoneID, clientName: "iPhone", pairingCode: "123456") { second.append($0) }
+
+        for job in jobs { job() }
+        #expect(responders.count == 2)
+        responders[1](true)
+        #expect(second == [.pending, .approved])
+        responders[0](true)
+        #expect(controller.approvals.count == 1)
+    }
+
     // MARK: - Revocation
 
     @Test func revokeForgetsTheRecordAndDropsTheLiveClient() throws {

@@ -565,6 +565,10 @@ public final class CompanionCommandDispatcher {
         guard !memberIDs.contains(where: { $0.isEmpty || $0.count > Limits.maxMemberIDChars }) else {
             return .refused("That scene names an invalid speaker.")
         }
+        // A repeated id would trap the Dictionary(uniqueKeysWithValues:) builds downstream.
+        guard Set(memberIDs).count == memberIDs.count else {
+            return .refused("That scene names a speaker twice.")
+        }
         if let icon = iconSymbolName, icon.count > Limits.maxIconNameChars {
             return .refused("That scene's icon isn't valid.")
         }

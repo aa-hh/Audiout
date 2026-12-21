@@ -39,7 +39,8 @@ import Testing
                                completion: @escaping @MainActor () -> Void) {
             iconCompletions.append(completion)
         }
-        func devices() -> [Device] { [] }
+        var fleet: [Device] = []
+        func devices() -> [Device] { fleet }
         func symbolName(for device: Device) -> String { "hifispeaker" }
         func routedAppNames() -> [String: [String]] { [:] }
         func clientCountDidChange(_ count: Int) { clientCounts.append(count) }
@@ -69,6 +70,56 @@ import Testing
         var value: [CompanionServer.ApprovalDecision] = []
     }
 
+    /// Stands in for `NativeBackend` where a test drives a phone's speaker
+    /// clicks: it answers every start and stop at once and fires the
+    /// `onReleased` signals of a stopped audition after the stop's reply.
+    private final class AuditionBackend: OutputBackend, BTOutputControlling {
+        private let fleet: [Device]
+        private var released: [@Sendable () -> Void] = []
+        init(_ fleet: [Device]) { self.fleet = fleet }
+
+        var devices: [Device] { fleet }
+        func start() {}
+        func stop() {}
+        func makeEventStream() -> AsyncStream<BackendEvent> { AsyncStream { _ in } }
+        func setVolume(_ volume: Int, for id: String) {}
+        func setMuted(_ muted: Bool, for id: String) {}
+        func setOutputSet(_ ids: Set<String>) {}
+        func retryOutput(_ id: String) {}
+
+        func lastUsedDatesForBTDevices() -> [String: Date] { [:] }
+        func setBTSyncTrim(_ ms: Double, forDevice id: String, persist: Bool) {}
+        func btSyncTrim(forDevice id: String) -> Double { 0 }
+        func btHasSyncTrim(forDevice id: String) -> Bool { false }
+        func resetBTAlignment(forDevice id: String) {}
+        func setBTAlignTickActive(_ active: Bool) {}
+        func setBTWizardTrimPreview(_ ms: Double, forDevice id: String) {}
+        func endBTWizardTrimPreview(forDevice id: String, keepMs: Double?) {}
+        func setBTWizardTickActive(_ active: Bool, btTargetDeviceID: String?, btReferenceDeviceID: String?) {}
+        func endBTWizardRun() {}
+        func setBTWizardTickTempo(bpm: Double) {}
+        func btMeasuredLatencyMs(forDevice id: String) -> Double? { nil }
+        func btWizardLatencyRangeMs(forDevice id: String) -> ClosedRange<Double> { 0...0 }
+        func setBTWizardLatencyPreview(_ ms: Double, forDevice id: String, halfWidthMs: Double?) {}
+        func endBTWizardLatencyPreview(forDevice id: String, keepMs: Double?) {}
+
+        func startCompanionAlignmentAudition(
+            targetID: String, referenceID: String,
+            onReleased: @escaping @Sendable () -> Void,
+            completion: @escaping @Sendable (String?) -> Void) {
+            released.append(onReleased)
+            completion(nil)
+        }
+        func endCompanionAlignmentAudition(
+            targetID: String,
+            completion: @escaping @Sendable (String?) -> Void) {
+            completion(nil)
+            let signals = released
+            released = []
+            for signal in signals { signal() }
+        }
+    }
+
     /// Prompts are answered Allow and follow one another at once, so a test
     /// can approve several phones in a row without wiring the coordinator;
     /// ``CompanionCoordinator/wire()`` hands prompts to the host instead.
@@ -77,19 +128,22 @@ import Testing
     private func makeCoordinator(host: StubHost, storeName: String,
                                  identityStore: RefusingIdentityStore = RefusingIdentityStore(),
                                  allowRemoteControl: Bool = false,
-                                 schedule: ((TimeInterval, @escaping @MainActor () -> Void) -> Void)? = nil)
+                                 schedule: ((TimeInterval, @escaping @MainActor () -> Void) -> Void)? = nil,
+                                 backend suppliedBackend: (any OutputBackend)? = nil,
+                                 groupController suppliedGroupController: GroupController? = nil)
         -> CompanionCoordinator {
         let directory = scratchDir.appendingPathComponent(storeName)
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let backend = MockBackend(fleet: .demoFleet, staggerDiscovery: false,
-                                  emitsLevels: false, simulatesDropouts: false)
+        let backend: any OutputBackend = suppliedBackend ?? MockBackend(
+            fleet: .demoFleet, staggerDiscovery: false,
+            emitsLevels: false, simulatesDropouts: false)
         let approvals = CompanionApprovalController(
             store: CompanionApprovalStore(directory: directory),
             schedule: schedule ?? { _, job in job() })
         approvals.presentPrompt = { _, _, _, respond in respond(true) }
         return CompanionCoordinator(
             backend: backend,
-            groupController: GroupController(
+            groupController: suppliedGroupController ?? GroupController(
                 backend: backend,
                 store: GroupStore(directory: directory),
                 routingStore: RoutingStore(directory: directory),
@@ -261,5 +315,51 @@ import Testing
         request("third")
         await SuiteWait.until("the third icon request is answered") { replies.results.count == 3 }
         #expect(replies.results.last?.applied == true, "a finished request frees the phone to ask again")
+    }
+
+    // MARK: Speaker clicks
+
+    /// Turns red if the `onReleased` closure in `CompanionCoordinator.handleAlignmentTick`
+    /// no longer calls `releaseEngaged(forTarget:)` when it releases the audition's owner.
+    @Test func stoppingAnAuditionGivesBackTheSpeakersItSelected() async {
+        let fleet = [
+            Device(id: "A", name: "Kitchen", kind: .generic),
+            Device(id: "R", name: "This Mac", kind: .localMac, isLocalDevice: true),
+            Device(id: "T", name: "Headphones", kind: .bluetooth),
+        ]
+        let backend = AuditionBackend(fleet)
+        let directory = scratchDir.appendingPathComponent("audition-stop")
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let groupController = GroupController(
+            backend: backend,
+            store: GroupStore(directory: directory),
+            routingStore: RoutingStore(directory: directory),
+            loadPersisted: false)
+        let host = StubHost()
+        host.fleet = fleet
+        let coordinator = makeCoordinator(host: host, storeName: "audition-stop",
+                                          backend: backend, groupController: groupController)
+        coordinator.wire()
+        groupController.setDeviceSelected("A", true)
+        #expect(groupController.selectedDeviceIDs == ["A"])
+
+        let onCommand = coordinator.server.onCommand
+        let replies = ReplyLog()
+        let phone = UUID()
+        func send(_ id: String, active: Bool, referenceID: String?) {
+            onCommand?(id, .setAlignmentTick(targetID: "T", active: active, referenceID: referenceID), phone) { result in
+                DispatchQueue.main.async { replies.results.append(result) }
+            }
+        }
+
+        send("start", active: true, referenceID: "R")
+        await SuiteWait.until("the start is answered") { replies.results.count == 1 }
+        #expect(replies.results.last?.applied == true)
+        #expect(groupController.selectedDeviceIDs == ["A", "T", "R"])
+
+        send("stop", active: false, referenceID: nil)
+        await SuiteWait.until("the stop is answered") { replies.results.count == 2 }
+        #expect(replies.results.last?.applied == true)
+        #expect(groupController.selectedDeviceIDs == ["A"])
     }
 }

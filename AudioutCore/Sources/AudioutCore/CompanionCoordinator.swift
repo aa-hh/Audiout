@@ -195,7 +195,7 @@ public final class CompanionCoordinator {
 
     /// Device ids this coordinator selected so a phone's run could hear them,
     /// per target, in the order they were selected. They are put back on the
-    /// owner's cancel, the phone's disconnect, a lease expiry, or a refusal
+    /// owner's cancel, an audition's end, the phone's disconnect, a lease expiry, or a refusal
     /// inside the same call; released in reverse, so `GroupController`'s
     /// auto-swap and empty-set floor put the user's Selected Devices back
     /// exactly. The generation tells one engagement
@@ -917,6 +917,8 @@ public final class CompanionCoordinator {
                 guard let self else { return }
                 if self.alignmentOwners.release(targetID: targetID, kind: .audition,
                                                 requestID: requestID) {
+                    // Every audition end arrives here (the phone's stop, a pair change, a failed start), so the run's selections go back here.
+                    if !self.isTerminating { self.releaseEngaged(forTarget: targetID) }
                     self.scheduleBroadcast()
                 }
             }

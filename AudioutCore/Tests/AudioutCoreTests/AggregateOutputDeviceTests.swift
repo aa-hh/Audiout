@@ -661,7 +661,7 @@ extension SerializedSharedState {
 
         // The HAL's async echo of OUR OWN write lands (the default-UID read now
         // reports the aggregate — exactly what we just wrote). Must be consumed
-        // silently: no event, no re-evaluation thrash.
+        // silently: no event.
         box.set(AggregateOutputDevice.productUID)
         let echoEvents = await collectQuiescent(from: backend) {
             systemVolume.fireExternalChange(volume: nil, muted: nil, defaultDeviceChanged: true)
@@ -1313,6 +1313,34 @@ extension SerializedSharedState {
         #expect(control.setDefaultCalls == [501, 601, 501])
         #expect(backend.test_aggregateDefaultActive == true)
         #expect(backend.test_priorDefaultUID == Self.builtInSpeakers)
+    }
+
+    /// Turns red if the default-device listener consumes the echo of the restore write without re-evaluating the routing-blocked warning.
+    /// A re-select that outruns the restore's HAL switch reads the aggregate as current and writes nothing; when the switch to the
+    /// built-in output then lands, routing is on with the wrong default and the warning must show.
+    @Test func reselectBeforeTheRestoreLandsWarnsOnceTheRestoreLands() async {
+        let control = FakeAggregateControl(resolvable: [
+            AggregateOutputDevice.productUID: 501,
+            Self.builtInSpeakers: 601])
+        let box = LockedBox<String?>(Self.builtInSpeakers)
+        let (backend, systemVolume) = await makeRestoreBackend(control: control, box: box)
+        defer { backend.stop() }
+
+        backend.setOutputSet([])
+        await pollUntil { control.setDefaultCalls.count == 2 }
+
+        _ = await collectQuiescent(from: backend) { backend.setOutputSet(["some-airplay-device"]) }
+        #expect(control.setDefaultCalls == [501, 601], "the re-select read the aggregate as current and wrote nothing")
+
+        let events = await collect(from: backend, until: { events in
+            events.contains { self.isRoutingBlocked($0, true) }
+        }, after: {
+            box.set(Self.builtInSpeakers)
+            systemVolume.fireExternalChange(volume: nil, muted: nil, defaultDeviceChanged: true)
+        })
+        #expect(events.contains { self.isRoutingBlocked($0, true) },
+                "the restore's echo lands with a speaker selected and the built-in output as default: warn")
+        #expect(backend.test_expectedSelected == ["some-airplay-device"])
     }
 
     /// Why `priorDefaultUID` survives the restore: a re-select can outrun the

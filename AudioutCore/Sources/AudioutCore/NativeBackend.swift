@@ -2356,10 +2356,10 @@ public final class NativeBackend: OutputBackend, LatencyConfigurable, MeteringCo
                     if self.expectedDefaultWriteUID == newDefaultUID, newDefaultUID != nil {
                         self.expectedDefaultWriteUID = nil
                         // Our takeover's echo can land before its own commit, which
-                        // then defers to this branch, so reflect the takeover here.
-                        if newDefaultUID == AggregateOutputDevice.productUID {
-                            self.setRoutingBlocked(false)
-                        }
+                        // then defers to this branch. A restore write's echo can land
+                        // after a re-select that still read the aggregate as current
+                        // and wrote nothing; the warning must come on then.
+                        self.evaluateRoutingBlocked(currentDefaultUID: newDefaultUID)
                     } else {
                         // A genuine change that does NOT match the pending write
                         // proves our echo is no longer the newest state — the HAL

@@ -88,6 +88,9 @@ final class DriftCorrectionApplier: @unchecked Sendable {
     private var policy: DriftCorrectionPolicy
     private var slewRemainingMs: [String: Double] = [:]
     private var slewAppliedMs: [String: Double] = [:]
+    /// `queue` only. The correction each running slew was started with, which
+    /// tells the policy WHICH correction landed when the slew finishes.
+    private var slewCorrectionMs: [String: Double] = [:]
     private var cancelSlewClock: (@Sendable () -> Void)?
     private var surfacedMs: [String: Double] = [:]
     /// `queue` only. Each started correction's `bt_sync:drift_corrected`
@@ -203,6 +206,7 @@ final class DriftCorrectionApplier: @unchecked Sendable {
             // error IS the move still needed, not an addition to it.
             slewRemainingMs[uid] = correction.ms
             slewAppliedMs[uid] = 0
+            slewCorrectionMs[uid] = correction.ms
             startTimerIfNeeded()
             stepSlews()
         }
@@ -326,6 +330,10 @@ final class DriftCorrectionApplier: @unchecked Sendable {
             if done {
                 slewRemainingMs[uid] = nil
                 slewAppliedMs[uid] = nil
+                // Otherwise the policy hands the finished correction back whole at the next gap.
+                if let correctionMs = slewCorrectionMs.removeValue(forKey: uid) {
+                    policy.slewLanded(uid, correctionMs: correctionMs)
+                }
             } else {
                 slewRemainingMs[uid] = left
             }
@@ -338,6 +346,7 @@ final class DriftCorrectionApplier: @unchecked Sendable {
         let applied = slewAppliedMs
         slewRemainingMs = [:]
         slewAppliedMs = [:]
+        slewCorrectionMs = [:]
         stopTimer()
         for action in policy.programBecameSilent(appliedSoFarMs: applied) {
             apply(action, recordEvent: false)

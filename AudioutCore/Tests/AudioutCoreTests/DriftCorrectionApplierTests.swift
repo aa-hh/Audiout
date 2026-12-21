@@ -272,6 +272,39 @@ import Testing
         #expect(room.allWrites.map(\.uid) == ["bt"])
     }
 
+    // Turns red if the `.slew` case of `DriftCorrectionApplier.apply(_:kind:recordEvent:)`
+    // calls `stepSlews()` without `only:` again, so each later correction in a
+    // window steps the slews already running and the first speaker moves several
+    // milliseconds in one instant.
+    @Test func aBatchOfSlewsMovesEachSpeakerOneStepBeforeTheClockTicks() {
+        let uids = ["bt-a", "bt-b", "bt-c"]
+        let room = Room(Dictionary(uniqueKeysWithValues: uids.map {
+            ($0, Room.Speaker(measuredLatencyMs: 150, trueLatencyMs: 180))
+        }))
+        let slew = DriftCorrectionApplierSinkTests.RenderLoopSlewClock()
+        let applier = DriftCorrectionApplier(
+            isBluetooth: { _ in true },
+            currentLatencyMs: { room.measuredLatencyMs($0) },
+            writeLatencyMs: { ms, uid, persist in room.write(ms, uid, persist) },
+            markCalibrationStale: { room.recordStale($0) },
+            programIsSilent: { false },
+            scheduleVerify: { _ in },
+            verifyClock: ManualDelayClock().clock,
+            slewClock: slew.clock)
+
+        applier.handle(uids.map { observation($0, room.observedErrorMs($0)) })
+        slew.waitForFirstStep(of: applier)
+        for uid in uids {
+            #expect(room.measuredLatencyMs(uid) == 150 + DriftCorrectionApplier.slewStepMs)
+        }
+        #expect(room.allWrites.map(\.uid) == uids)
+
+        slew.step()
+        for uid in uids {
+            #expect(room.measuredLatencyMs(uid) == 150 + 2 * DriftCorrectionApplier.slewStepMs)
+        }
+    }
+
     // Turns red if a correction made during music lands in one jump, or if the
     // step grows past one millisecond per half second — the ~2 ms per second of
     // music that spec decision 5 calls inaudible.

@@ -204,7 +204,7 @@ final class DriftCorrectionApplier: @unchecked Sendable {
             slewRemainingMs[uid] = correction.ms
             slewAppliedMs[uid] = 0
             startTimerIfNeeded()
-            stepSlews()
+            stepSlews(only: uid)
         }
     }
 
@@ -310,12 +310,16 @@ final class DriftCorrectionApplier: @unchecked Sendable {
         cancelSlewClock = slewClock(Self.slewStepSeconds, queue) { [weak self] in self?.stepSlews() }
     }
 
-    /// `queue` only. One step of every running slew — or, the moment the music
-    /// stops, the whole remainder at once, which is inaudible by definition.
-    private func stepSlews() {
+    /// `queue` only. One step of every running slew, or of `onlyUID` alone when
+    /// a new correction takes its first step, so starting one slew never steps
+    /// the others between ticks. The moment the music stops, the whole
+    /// remainder of every slew lands at once instead, which is inaudible by
+    /// definition.
+    private func stepSlews(only onlyUID: String? = nil) {
         guard !slewRemainingMs.isEmpty else { stopTimer(); return }
         if programIsSilent() { finishSlewsInGap(); return }
         for (uid, remaining) in slewRemainingMs {
+            if let onlyUID, uid != onlyUID { continue }
             let step = min(Self.slewStepMs, abs(remaining)) * (remaining < 0 ? -1 : 1)
             let left = remaining - step
             // Below half a millisecond nothing survives the trim's own

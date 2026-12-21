@@ -326,6 +326,113 @@ import Testing
                        "two mixed apps must emit exactly one real-time's worth of frames, not more")
     }
 
+    /// Turns red if a buffer arriving more than the gap limit past a shared stream's pending end is zero-filled across the gap instead of ending the run (drainBeforeGap removed from mixUnderTimelineLock).
+    /// Both capture taps sleep while nothing plays, so two mixed apps resuming
+    /// after a 60 s pause must not produce one multi-million-frame silent buffer.
+    @Test func deliveryGapFlushesHeldTailInsteadOfZeroFilling() {
+        let m = mixer()
+        let sink = Sink()
+        m.onMixedBuffer = { sink.append($0) }
+
+        m.updateRoutes([route("a", to: "dev1"), route("b", to: "dev1")])
+        m.handleStateChange(bundleID: "a", state: capturing())
+        m.handleStateChange(bundleID: "b", state: capturing())
+
+        let bufFrames = 512
+        var frame: Int64 = 441_000
+        for _ in 0..<10 {
+            m.handleBuffer(bundleID: "a", buffer: s16BufferAtFrame(value: 100, count: bufFrames, atFrame: frame))
+            m.handleBuffer(bundleID: "b", buffer: s16BufferAtFrame(value: 10, count: bufFrames, atFrame: frame))
+            frame += Int64(bufFrames)
+        }
+        frame += 60 * 44_100
+        let resumedFrame = frame
+        m.handleBuffer(bundleID: "a", buffer: s16BufferAtFrame(value: 100, count: bufFrames, atFrame: frame))
+        m.handleBuffer(bundleID: "b", buffer: s16BufferAtFrame(value: 10, count: bufFrames, atFrame: frame))
+        m.flush()
+
+        let largest = sink.all.map(\.frameCount).max() ?? 0
+        #expect(largest <= 44_100, "a delivery gap must never become one giant zero-filled buffer")
+        let totalEmitted = sink.all.reduce(0) { $0 + $1.frameCount }
+        #expect(totalEmitted == 11 * bufFrames)
+        let resumedEmitted = sink.all
+            .filter { AppRouteMixer.frameIndex(of: $0.pts) >= resumedFrame }
+            .reduce(0) { $0 + $1.frameCount }
+        #expect(resumedEmitted == bufFrames)
+    }
+
+    /// Turns red if the gap drain lets the resumed run be extended before its first frame (drainBeforeGap no longer leaves hasEmitted set), which re-emits an already-sent range at a rewound pts.
+    /// A member that lags the resumed run must lose its pre-head frames, as it
+    /// does inside a continuous run.
+    @Test func laggingAppAfterGapNeverRewindsPTS() {
+        let m = mixer()
+        let sink = Sink()
+        m.onMixedBuffer = { sink.append($0) }
+
+        m.updateRoutes([route("a", to: "dev1"), route("b", to: "dev1")])
+        m.handleStateChange(bundleID: "a", state: capturing())
+        m.handleStateChange(bundleID: "b", state: capturing())
+
+        var f: Int64 = 441_000
+        for _ in 0..<4 {
+            m.handleBuffer(bundleID: "a", buffer: s16BufferAtFrame(value: 100, count: 441, atFrame: f))
+            m.handleBuffer(bundleID: "b", buffer: s16BufferAtFrame(value: 10, count: 441, atFrame: f - 220))
+            f += 441
+        }
+        m.handleBuffer(bundleID: "a", buffer: s16BufferAtFrame(value: 100, count: 441, atFrame: f + 44_100))
+        m.handleBuffer(bundleID: "b", buffer: s16BufferAtFrame(value: 10, count: 441, atFrame: f - 220))
+        m.handleBuffer(bundleID: "a", buffer: s16BufferAtFrame(value: 100, count: 441, atFrame: f + 44_100 + 441))
+        m.flush()
+
+        var expectedNextFrame: Int64?
+        for emitted in sink.all {
+            let startFrame = AppRouteMixer.frameIndex(of: emitted.pts)
+            if let expected = expectedNextFrame {
+                #expect(startFrame >= expected,
+                               "no emission may start before the previous one ended")
+            }
+            expectedNextFrame = startFrame + Int64(emitted.frameCount)
+        }
+        let largest = sink.all.map(\.frameCount).max() ?? 0
+        #expect(largest <= 441)
+        let totalEmitted = sink.all.reduce(0) { $0 + $1.frameCount }
+        #expect(totalEmitted == 2_866)
+    }
+
+    /// Turns red if drainBeforeGap ends the run for a hole shorter than the gap limit, so a single lost tap buffer drops samples instead of keeping the emitted count equal to the pts span.
+    @Test func singleLostBufferIsStillZeroFilled() {
+        let m = mixer()
+        let sink = Sink()
+        m.onMixedBuffer = { sink.append($0) }
+
+        m.updateRoutes([route("a", to: "dev1"), route("b", to: "dev1")])
+        m.handleStateChange(bundleID: "a", state: capturing())
+        m.handleStateChange(bundleID: "b", state: capturing())
+
+        let bufFrames = 512
+        var frame: Int64 = 441_000
+        for slot in 0..<10 {
+            if slot != 5 {
+                m.handleBuffer(bundleID: "a", buffer: s16BufferAtFrame(value: 100, count: bufFrames, atFrame: frame))
+                m.handleBuffer(bundleID: "b", buffer: s16BufferAtFrame(value: 10, count: bufFrames, atFrame: frame))
+            }
+            frame += Int64(bufFrames)
+        }
+        m.flush()
+
+        let totalEmitted = sink.all.reduce(0) { $0 + $1.frameCount }
+        #expect(totalEmitted == 10 * bufFrames, "a one-buffer hole must be zero-filled, not dropped")
+        var expectedNextFrame: Int64?
+        for emitted in sink.all {
+            let startFrame = AppRouteMixer.frameIndex(of: emitted.pts)
+            if let expected = expectedNextFrame {
+                #expect(startFrame >= expected,
+                               "no emission may start before the previous one ended")
+            }
+            expectedNextFrame = startFrame + Int64(emitted.frameCount)
+        }
+    }
+
     @Test func clippingEngagesAtBoundaryWithoutWrapping() {
         let m = mixer()
         let sink = Sink()

@@ -223,4 +223,115 @@ import Testing
                        "Switching Main Audio to Selected Speakers",
                        "the transition is still spoken — Reduce Motion drops the animation, not the announcement")
     }
+
+    // MARK: Scene targets and the Mac
+
+    private func makeMacFleet() -> [Device] {
+        [
+            Device(id: "en-mac", name: "This Mac", kind: .localMac, isLocalDevice: true),
+            Device(id: "en-a", name: "Speaker A", kind: .homePod, connectionState: .off),
+            Device(id: "en-b", name: "Speaker B", kind: .sonos, connectionState: .off),
+        ]
+    }
+
+    // Turns red if `beginEnergize` seeds the beat from the checked set without asking whether each
+    // id is in the target, or if the settle and the tally read the checked set under a scene.
+    @Test func sceneSwitchKeepsTheBeatOffTheCheckedMacAndAnnouncesTheScenesOwnMembers() throws {
+        var fleet = makeMacFleet()
+        let (popover, controller, _) = makePopover(fleet: fleet)
+        _ = popover.test_toggleDeviceEnabled(deviceID: "en-mac", on: true)
+        let scene = try controller.createGroup(name: "Kitchen", memberIDs: ["en-a"]).group
+        popover.update(devices: fleet)
+
+        popover.test_reduceMotionOverride = false
+        popover.test_switchMainOut(.group(id: scene.id))
+        // The row reads the live Reduce Motion setting, so it is pinned the way the first
+        // controller test pins its rows.
+        popover.test_deviceRow(for: "en-mac")?.test_reduceMotionOverride = false
+        NSWorkspace.shared.notificationCenter.post(
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
+
+        #expect(popover.test_energizePendingIDs.isEmpty,
+                "the checked Mac is not in the scene, and the scene's speaker is not checked")
+        #expect(popover.test_energizeActive, "the scene's own speaker is still to connect")
+        #expect(popover.test_deviceRow(for: "en-mac")?.test_busNode == .member,
+                "the Mac's row keeps its settled node")
+        #expect(!(popover.test_deviceRow(for: "en-mac")?.test_accessibilityLabel?
+                    .contains("connecting") ?? false),
+                "the Mac's row speaks no connection state")
+        #expect(popover.test_lastEnergizeAnnouncement == "Switching Main Audio to Kitchen")
+
+        // The first push after Main Audio's members change rebuilds the card; the reconcile
+        // rides the in-place repaints after it.
+        popover.update(devices: fleet)
+        fleet[1].connectionState = .connecting
+        popover.update(devices: fleet)
+        #expect(popover.test_energizeActive, "a member mid-handshake keeps the sequence open")
+
+        fleet[1].connectionState = .connected
+        popover.update(devices: fleet)
+        #expect(!popover.test_energizeActive, "every member of the scene has landed")
+        #expect(popover.test_energizePendingIDs.isEmpty)
+        #expect(popover.test_lastEnergizeAnnouncement == "Kitchen ready, 1 connected")
+    }
+
+    // Turns red if the settle or the tally counts the Mac, whose snapshot stays `.off`, as a
+    // member still to connect, or if a later reconnect repeats the "ready" announcement.
+    @Test func macInTheSceneNeverHoldsTheSequenceOpenAndReadyIsSpokenOnce() throws {
+        var fleet = makeMacFleet()
+        let (popover, controller, _) = makePopover(fleet: fleet)
+        for id in ["en-a", "en-b", "en-mac"] {
+            _ = popover.test_toggleDeviceEnabled(deviceID: id, on: true)
+        }
+        let scene = try controller.createGroup(name: "Downstairs",
+                                               memberIDs: ["en-mac", "en-a", "en-b"]).group
+        popover.update(devices: fleet)
+
+        popover.test_reduceMotionOverride = false
+        popover.test_switchMainOut(.group(id: scene.id))
+        #expect(popover.test_energizePendingIDs == ["en-a", "en-b"],
+                "the Mac has no handshake to wait for")
+
+        fleet[1].connectionState = .connected
+        fleet[2].connectionState = .failed(ConnectionFailure(cause: .notResponding))
+        popover.update(devices: fleet)
+        #expect(!popover.test_energizeActive, "connected and failed are both resting states")
+        #expect(popover.test_lastEnergizeAnnouncement ==
+                "Downstairs ready, 1 connected, 1 didn’t connect")
+
+        fleet[2].connectionState = .connected
+        popover.update(devices: fleet)
+        #expect(popover.test_lastEnergizeAnnouncement ==
+                "Downstairs ready, 1 connected, 1 didn’t connect",
+                "a second announcement would say 2 connected")
+    }
+
+    // Turns red if a second switch mid-beat keeps the first target's sequence, or if the Mac in
+    // Selected Speakers is given the beat or keeps the sequence from settling.
+    @Test func switchingBackMidBeatRestartsOnSelectedSpeakersAndSettlesWithTheMacChecked() throws {
+        var fleet = makeMacFleet()
+        let (popover, controller, _) = makePopover(fleet: fleet)
+        for id in ["en-a", "en-mac"] {
+            _ = popover.test_toggleDeviceEnabled(deviceID: id, on: true)
+        }
+        let scene = try controller.createGroup(name: "Kitchen", memberIDs: ["en-b"]).group
+        popover.update(devices: fleet)
+
+        popover.test_reduceMotionOverride = false
+        popover.test_switchMainOut(.group(id: scene.id))
+        #expect(popover.test_energizePendingIDs.isEmpty,
+                "a checked speaker outside the scene is not about to play")
+        #expect(popover.test_energizeActive)
+
+        popover.test_switchMainOut(.selectedDevices)
+        #expect(popover.test_energizePendingIDs == ["en-a"],
+                "the second switch starts over on its own target, without the Mac")
+        #expect(popover.test_lastEnergizeAnnouncement ==
+                "Switching Main Audio to Selected Speakers")
+
+        fleet[1].connectionState = .connected
+        popover.update(devices: fleet)
+        #expect(!popover.test_energizeActive)
+        #expect(popover.test_lastEnergizeAnnouncement == "Selected Speakers ready, 1 connected")
+    }
 }

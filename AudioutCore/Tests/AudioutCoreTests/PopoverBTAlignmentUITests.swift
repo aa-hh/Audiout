@@ -1954,6 +1954,43 @@ import AppKit
         #expect(popover.test_syncDrawer?.test_captionText == BTOffsetSource.measured.drawerCaption,
                 "the notice does not survive the drawer closing")
     }
+
+    /// Defect this names: a phone measurement rewrote the stored latency and
+    /// zeroed the trim while the popover went on painting its session caches,
+    /// so the chip and the open drawer kept the old numbers and the next
+    /// stepper press wrote the old trim back over the measurement. Turns red
+    /// if `noteAlignmentMovedSinceLastTime` stops dropping `btTrimsByID` and
+    /// `btLatenciesByID` for the device before it repaints.
+    @Test func aPhoneMeasurementReseedsTheChipAndTheOpenDrawerFromTheStore() {
+        let (popover, _) = makePopover()
+        // The store, standing in for `NativeBackend`'s trim/latency maps.
+        var trims: [String: Double] = ["bt-a:output": -20]
+        var latencies: [String: Double] = ["bt-a:output": 100]
+        popover.btTrimProvider = { trims[$0] ?? 0 }
+        popover.btTrimIsSetProvider = { trims[$0] != nil }
+        popover.btLatencyProvider = { latencies[$0] }
+        popover.onSetBTTrim = { ms, id, persist in if persist { trims[id] = ms } }
+        popover.update(devices: [local(), airplay(), bt()])
+        popover.test_toggleSyncDrawer(deviceID: "bt-a:output")
+        #expect(popover.test_deviceRow(for: "bt-a:output")?.test_syncChipTitle == "80 ms")
+        #expect(popover.test_syncDrawer?.test_trimMs == -20)
+
+        // `applyCompanionAlignmentMeasurement` writes both halves before the
+        // coordinator reports the move.
+        latencies["bt-a:output"] = 160
+        trims["bt-a:output"] = 0
+        popover.noteAlignmentMovedSinceLastTime(deviceID: "bt-a:output", byMs: 60)
+
+        #expect(popover.test_deviceRow(for: "bt-a:output")?.test_syncChipTitle == "160 ms",
+                "the chip carries the new measurement")
+        #expect(popover.test_syncDrawer?.test_trimMs == 0, "the open drawer agrees with the store")
+        #expect(popover.test_syncDrawer?.test_valueFieldText == "0 ms")
+
+        popover.test_syncDrawer?.test_shiftModifierOverride = false
+        popover.test_syncDrawer?.test_firePlusClick()
+        #expect(trims["bt-a:output"] == 1,
+                "a stepper press steps from the measured zero, not the old trim")
+    }
 }
 
 /// The wizard's four doors, asserted on the REAL `bt_sync:wizard_started`

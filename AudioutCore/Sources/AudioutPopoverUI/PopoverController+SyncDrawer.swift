@@ -111,9 +111,16 @@ extension PopoverController {
     /// enough to say so. Shows on the drawer's caption line and in the chip's
     /// tooltip until the drawer next closes.
     public func noteAlignmentMovedSinceLastTime(deviceID: String, byMs: Double) {
+        // The measurement rewrote the stored latency and zeroed the trim, so
+        // both caches re-seed from the providers on the repaint below.
+        btTrimsByID.removeValue(forKey: deviceID)
+        btLatenciesByID.removeValue(forKey: deviceID)
         btMovedNoticeMsByID[deviceID] = byMs
         refreshDeviceRows()
         if mountedSyncDrawerID == deviceID, let device = devicesByID[deviceID] {
+            // Before the push: `configure` leaves text being edited alone, and
+            // that text would commit the old trim back on focus loss.
+            syncDrawer.noteExternalTrimChange(btSyncTrim(for: device))
             pushSyncDrawerState(device)
         }
     }

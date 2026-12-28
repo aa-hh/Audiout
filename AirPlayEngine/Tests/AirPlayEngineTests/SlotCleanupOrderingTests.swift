@@ -34,6 +34,32 @@ import Testing
 @testable import AirPlayEngine
 import CAirPlayEngine
 
+/// Devices whose session callback the fake AirPlay 1 sender below was asked to
+/// reset. The fake is `@convention(c)` and cannot capture, so it records here;
+/// the suite is serialized, so one test owns it at a time.
+private final class SessionCallbackResetLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var deviceIDs: [UInt64] = []
+
+    func record(_ deviceID: UInt64) {
+        lock.lock(); defer { lock.unlock() }
+        deviceIDs.append(deviceID)
+    }
+
+    func take() -> [UInt64] {
+        lock.lock(); defer { lock.unlock() }
+        defer { deviceIDs.removeAll() }
+        return deviceIDs
+    }
+}
+
+private let sessionCallbackResetLog = SessionCallbackResetLog()
+
+private let recordingRaopCbSet: @convention(c) (UnsafeMutablePointer<output_device>?, Int32) -> Void = { device, callbackId in
+    guard let device, callbackId == -1 else { return }
+    sessionCallbackResetLog.record(device.pointee.id)
+}
+
 // `shims/outputs.c`'s device/callback registry is process-global C state, so
 // this suite nests into the package's one `.serialized` parent (see
 // SerializedEngineStateSuite.swift). Do NOT repeat `.serialized` here.
@@ -181,6 +207,86 @@ extension SerializedEngineState {
             let state = await engine.stateOf(id)
             #expect(state == .streaming,
                        "op B on the reused slot must complete normally (not clobbered by A's cleanup)")
+
+            await engine.stop()
+        }
+
+        // MARK: - A cleanup the engine thread reaches late leaves ANOTHER device's op alone.
+        //
+        // On the engine thread a timed-out op's late report can free its slot, and
+        // another device's queued op can take that slot, before the queued cleanup
+        // runs. Headless cleanup runs inline, so the test runs A's cleanup a second
+        // time once op B holds the slot.
+        //
+        // Turns red if the cleanup clears the callback slot without checking that
+        // no waiter is armed for it, or stops resetting the timed-out device's
+        // session callback when it leaves the slot alone.
+        @Test func lateCleanupLeavesAnotherDevicesOpOnTheReusedSlot() async throws {
+            let idA = OutputID(rawValue: 0xA9F4_0003)
+            let idB = OutputID(rawValue: 0xA9F4_0004)
+            makeRegistryDevice(id: idA.rawValue)
+            makeRegistryDevice(id: idB.rawValue)
+
+            let engine = AirPlayEngine()
+            await engine.enterHeadlessTestMode(issue: { _, _ in 1 }, opTimeout: 60)
+            await engine.registerKnownOutputForTest(idA)
+            await engine.registerKnownOutputForTest(idB)
+
+            // Op A times out and its inline cleanup frees slot 0, which is the
+            // state A's late report leaves on the engine thread.
+            let opA = Task { () -> Error? in
+                do { try await engine.addOutput(idA); return nil }
+                catch { return error }
+            }
+            await SuiteWait.until("op A's registry waiter is armed") {
+                engine.waiterIsArmedForTest(callbackId: 0)
+            }
+            // An actor call runs only after startOp's headless body (arm, issue) has finished.
+            #expect(await engine.hasArmedWaiterForTest(callbackId: 0))
+            #expect(engine.expireOpTimeoutForTest(callbackId: 0), "op A must carry a timeout timer")
+            let opAError = await opA.value
+            #expect(opAError as? AirPlayEngineError == .opTimedOut,
+                    "op A must time out (got \(String(describing: opAError)))")
+
+            // Op B, on another device, takes the freed slot 0.
+            let opB = Task { () -> Error? in
+                do { try await engine.addOutput(idB); return nil }
+                catch { return error }
+            }
+            await SuiteWait.until("op B's registry waiter is armed") {
+                engine.waiterIsArmedForTest(callbackId: 0)
+            }
+            // An actor call runs only after startOp's headless body (arm, issue) has finished.
+            #expect(await engine.hasArmedWaiterForTest(callbackId: 0))
+            #expect(deviceHasArmedSlot(idB.rawValue), "op B must hold a callback slot")
+
+            // A's cleanup arrives now. A still has its session: a dummy pointer,
+            // which the recording fake never touches.
+            let deviceA = outputs_device_get(idA.rawValue)!
+            deviceA.pointee.type = OUTPUT_TYPE_RAOP
+            deviceA.pointee.session = UnsafeMutableRawPointer(bitPattern: 0x1)
+            let savedCbSet = output_raop.device_cb_set
+            output_raop.device_cb_set = recordingRaopCbSet
+            _ = sessionCallbackResetLog.take()
+            engine.runSlotCleanupForTest(callbackId: 0, id: idA)
+            output_raop.device_cb_set = savedCbSet
+            deviceA.pointee.session = nil
+
+            #expect(sessionCallbackResetLog.take() == [idA.rawValue],
+                    "the late cleanup must reset the timed-out device's session callback and no other")
+            let slotKept = deviceHasArmedSlot(idB.rawValue)
+            #expect(slotKept, "op A's late cleanup must not clear the slot op B holds")
+            if slotKept {
+                fireCompletion(id: idB.rawValue, cbIdSlot: 0, state: OUTPUT_STATE_STREAMING)
+            } else {
+                // No report can reach op B through a cleared slot, so its timer ends it.
+                _ = engine.expireOpTimeoutForTest(callbackId: 0)
+            }
+            let opBError = await opB.value
+            #expect(opBError == nil,
+                    "op B must resolve from its own completion (got \(String(describing: opBError)))")
+            let state = await engine.stateOf(idB)
+            #expect(state == .streaming)
 
             await engine.stop()
         }

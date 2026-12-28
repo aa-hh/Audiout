@@ -3574,6 +3574,30 @@ private func takeoverEvents(in events: [BackendEvent]) -> [TakeoverStatus?] {
         #expect(store.pairingKey(for: device.id) == nil)
     }
 
+    /// Turns red if the catch in `submitCodeLocked` stops leaving `.failed` before it fails a code typed on an already-failed speaker: the second identical refusal then emits no update and the code sheet waits on "Connecting…" for good.
+    @Test func aSecondWrongCodeReportsAFreshFailure() async {
+        let (backend, engine, device) = await joinCodeSpeaker(.onScreenCode, store: InMemoryAirPlayPasswordStore())
+        defer { backend.stop() }
+        let id = device.id
+        engine.authorizeResults[device.outputID.rawValue] = .failure(.passwordRequired)
+        backend.submitAirPlayPassword("0000", for: id, source: "mac") { }
+        await pollUntil { self.failureCause(backend, id) == .codeRequired }
+
+        _ = await collect(from: backend) { events in
+            let states = events.compactMap { event -> ConnectionState? in
+                if case .deviceUpdated(let updated) = event, updated.id == id { return updated.connectionState }
+                return nil
+            }
+            guard let left = states.firstIndex(of: .connecting) else { return false }
+            return states[left...].contains { if case .failed = $0 { return true } else { return false } }
+        } after: {
+            backend.submitAirPlayPassword("1111", for: id, source: "mac") { }
+        }
+        #expect(failureCause(backend, id) == .codeRequired)
+        #expect(backend.devices.first { $0.id == id }?.isAvailable == false)
+        #expect(engine.authorizeCalls.count == 2)
+    }
+
     /// `submitCodeLocked` arming no stale-report mark before `authorize`, so the
     /// state stream's echo of the refused code reopens the code wait, turns it red.
     @Test func aRefusedCodesEchoDoesNotReopenTheWait() async {

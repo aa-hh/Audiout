@@ -278,6 +278,49 @@ import Testing
         #expect(secondResponse.isEmpty, "a connection past the cap must get no bytes at all")
     }
 
+    /// Turns red if the GET branch of `respond(to:on:)` stops dropping the older streaming connection before it starts the new stream.
+    @Test func aSecondGetTakesTheStreamOverFromTheFirst() async throws {
+        let (server, port) = try await startServer()
+        defer { server.stop() }
+
+        let first = try await openConnection(port: port)
+        defer { first.cancel() }
+
+        let firstBox = Collector()
+        first.send(content: Data("GET /live.wav HTTP/1.1\r\nHost: x\r\n\r\n".utf8), completion: .idempotent)
+        func receiveFirst() {
+            first.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { data, _, isComplete, error in
+                if let data, !data.isEmpty { firstBox.append(data) }
+                if isComplete || error != nil { firstBox.end(); return }
+                receiveFirst()
+            }
+        }
+        receiveFirst()
+        await SuiteWait.until("the first GET is being streamed") { !firstBox.data.isEmpty }
+
+        let second = try await openConnection(port: port)
+        defer { second.cancel() }
+
+        let secondBox = Collector()
+        second.send(content: Data("GET /live.wav HTTP/1.1\r\nHost: x\r\n\r\n".utf8), completion: .idempotent)
+        func receiveSecond() {
+            second.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { data, _, isComplete, error in
+                if let data, !data.isEmpty { secondBox.append(data) }
+                if isComplete || error != nil { secondBox.end(); return }
+                receiveSecond()
+            }
+        }
+        receiveSecond()
+        await SuiteWait.until("the server closes the stream the second GET replaced") { firstBox.completed }
+        #expect(firstBox.completed, "the older stream must be closed once a newer GET is served")
+
+        await SuiteWait.until("the second GET is streamed audio") {
+            guard let (_, body) = self.split(secondBox.data) else { return false }
+            return self.chunks(body).count >= 2
+        }
+        #expect(!secondBox.completed, "the newest GET must stay open")
+    }
+
     /// Turns red if `accept(_:)` stops arming the idle-deadline work item, or
     /// if removing it (or never arming it) leaves the silent connection open
     /// so `completed` never becomes true.

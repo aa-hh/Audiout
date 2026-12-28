@@ -157,6 +157,9 @@ let package = Package(
         // bundles this binary; today it is built + link-tested here and run
         // manually via AUDIOUT_PTP_PORTS for the unprivileged IPC path.
         .executable(name: "ptp-helper", targets: ["ptp-helper"]),
+        // Test-only: PTPHelperLifecycleTests loads it via DYLD_INSERT_LIBRARIES.
+        // A product only so SwiftPM emits a dylib.
+        .library(name: "PTPClockStepInterposer", type: .dynamic, targets: ["PTPClockStepInterposer"]),
     ],
     targets: [
         // The MIT PTP clock library, split into its OWN target (T1,
@@ -450,6 +453,12 @@ let package = Package(
             name: "PTPHelperTestSupport",
             dependencies: ["Clibairptp"],
             path: "Sources/PTPHelperTestSupport",
+            publicHeadersPath: "include"
+        ),
+
+        .target(
+            name: "PTPClockStepInterposer",
+            path: "Sources/PTPClockStepInterposer",
             publicHeadersPath: "include"
         ),
 

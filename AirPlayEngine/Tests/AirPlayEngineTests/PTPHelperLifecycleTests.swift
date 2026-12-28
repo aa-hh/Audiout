@@ -130,6 +130,34 @@ final class PTPHelperLifecycleTests {
         #expect(status == 0, "helper should have idle-exited with status 0 after the peer went away, got \(String(describing: status)):\n\(run.log)")
     }
 
+    /// The dylib makes each `time()` reading in the helper an hour later than
+    /// the last, which is what a system sleep or a forward clock step looks
+    /// like to wall-clock arithmetic.
+    // Turns red if the watchdog's staleness check reads the wall clock
+    // (`time(NULL)`), whether or not the heartbeat does too.
+    @Test func watchdogSurvivesAWallClockThatJumpsForward() throws {
+        guard let binary = ptpHelperBinaryURL else {
+            Issue.record("ptp-helper binary not found next to the test bundle; set AUDIOUT_PTP_HELPER_BINARY to point at it")
+            return
+        }
+        guard let interposer = ptpClockStepInterposerURL else {
+            Issue.record("libPTPClockStepInterposer.dylib not found next to the test bundle")
+            return
+        }
+
+        // A hard-exited helper never unlinks its record, and the stepped clock
+        // stamps it an hour or more ahead, so the next test would find it.
+        defer { _ = shm_unlink(ptpLifecycleShmName) }
+        let run = try HelperRun(
+            binary: binary, idleSecs: 2_000_000_000, graceSecs: 2, watchdogSecs: 9,
+            extraEnvironment: ["DYLD_INSERT_LIBRARIES": interposer.path])
+        defer { run.cleanUp() }
+
+        let status = run.waitForExit(timeout: 8) // real-time-ok: the watchdog's own 3 s timer has to get its chances to fire
+        #expect(run.log.contains("ptp-clock-step-interposer: time() is stepping"), "the interposer never took effect, so the result below proves nothing:\n\(run.log)")
+        #expect(status == nil, "the watchdog hard-exited a healthy helper, status \(String(describing: status)):\n\(run.log)")
+    }
+
     /// (iii) T9a — the dead-man's watchdog must not mistake ordinary quiet
     /// operation for a wedge. A watchdog threshold comfortably longer than
     /// the idle+grace window below still lets idle exit fire first; if the
@@ -187,6 +215,16 @@ let ptpHelperBinaryURL: URL? = {
     return FileManager.default.isExecutableFile(atPath: candidate.path) ? candidate : nil
 }()
 
+/// The test-only dylib that steps `time()` in a helper subprocess, or nil when
+/// it was not built next to the test bundle.
+let ptpClockStepInterposerURL: URL? = {
+    let candidate = Bundle(for: SerializedLibairptpState.PTPHelperLifecycleTests.self)
+        .bundleURL
+        .deletingLastPathComponent()
+        .appendingPathComponent("libPTPClockStepInterposer.dylib")
+    return FileManager.default.fileExists(atPath: candidate.path) ? candidate : nil
+}()
+
 // MARK: - Subprocess wrapper
 
 /// One `ptp-helper` subprocess, launched with the T2 timing knobs turned
@@ -211,7 +249,8 @@ final class HelperRun {
     /// `watchdogSecs` is nil by default (AUDIOUT_PTP_WATCHDOG_SECS unset,
     /// so main.c's own default applies) - only PTPHelperLifecycleTests'
     /// T9a watchdog test needs to turn the threshold down to test scale.
-    init(binary: URL, idleSecs: Int, graceSecs: Int, watchdogSecs: Int? = nil) throws {
+    /// `extraEnvironment` is merged into the subprocess environment last.
+    init(binary: URL, idleSecs: Int, graceSecs: Int, watchdogSecs: Int? = nil, extraEnvironment: [String: String] = [:]) throws {
         logURL = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("ptp-helper-lifecycle-\(UUID().uuidString).log")
         FileManager.default.createFile(atPath: logURL.path, contents: nil)
@@ -232,6 +271,7 @@ final class HelperRun {
         if let watchdogSecs {
             environment["AUDIOUT_PTP_WATCHDOG_SECS"] = "\(watchdogSecs)"
         }
+        environment.merge(extraEnvironment) { _, extra in extra }
         process.environment = environment
         process.standardOutput = FileHandle.nullDevice
         process.standardError = try FileHandle(forWritingTo: logURL)

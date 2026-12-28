@@ -26,6 +26,7 @@ it is a licensing boundary. Discovery is app-owned.
 - [CAirPlayEngine](Sources/CAirPlayEngine/AGENTS.md) → vendored C cluster
 - [EngineProbeParsing](Sources/EngineProbeParsing/AGENTS.md) → probe output parsing
 - [PTPHelperTestSupport](Sources/PTPHelperTestSupport/AGENTS.md) → test-only C bridge
+- [PTPClockStepInterposer](Sources/PTPClockStepInterposer/AGENTS.md) → test-only wall-clock stepper dylib
 - [engine-probe](Sources/engine-probe/AGENTS.md) → gated live CLI
 - [ptp-helper](Sources/ptp-helper/AGENTS.md) → privileged root daemon
 - `docs/` → design docs; per-file index in AGENTS-HISTORY.md

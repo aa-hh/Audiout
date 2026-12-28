@@ -969,7 +969,7 @@ public actor AirPlayEngine {
     public func removeOutput(_ id: OutputID) async throws {
         // Set before waiting at the gate, so a restart already waiting there sees it.
         hostStopped.insert(id)
-        try await unbind(id, serialize: true)
+        try await unbind(id, serialize: true, stopsLeftoverSession: true)
     }
 
     /// Run `pair-setup` with the code the receiver is showing. Returns the pairing
@@ -1003,7 +1003,7 @@ public actor AirPlayEngine {
         }
     }
 
-    private func unbind(_ id: OutputID, serialize: Bool) async throws {
+    private func unbind(_ id: OutputID, serialize: Bool, stopsLeftoverSession: Bool = false) async throws {
         try requireStarted()
         guard knownOutputs[id] != nil else { throw AirPlayEngineError.unknownOutput(id) }
 
@@ -1022,7 +1022,12 @@ public actor AirPlayEngine {
         // drive a stop against an already-torn-down session, and a stale cached
         // `.stopped` doesn't skip a stop the live session still needs.
         let liveState = await liveDeviceState(id)
-        if liveState == .stopped { knownOutputs[id] = .stopped; return }
+        if liveState == .stopped {
+            // A start that timed out leaves its session attached and still
+            // connecting while the device reads stopped. The host's stop has
+            // to reach that session.
+            guard stopsLeftoverSession, await hasSession(id) else { knownOutputs[id] = .stopped; return }
+        }
 
         let terminal = try await startOp(id: id, serialize: false) { device, cbId in
             // TOCTOU guard: a receiver-side RTSP drop can free the session and

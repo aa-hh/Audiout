@@ -870,6 +870,58 @@ extension SerializedEngineState {
             #expect(device?.pointee.held_upgrade != nil)
         }
 
+        /// The defect this turns red: a speaker whose start timed out kept
+        /// connecting after the host's stop, because `removeOutput` skipped the
+        /// stop for every device that reads stopped.
+        @Test func hostStopReachesTheSessionATimedOutStartLeft() async throws {
+            let id = OutputID(rawValue: 0xAABBCC00000A)
+            let ap1 = UnsafeMutablePointer<output_device>.allocate(capacity: 1)
+            ap1.initialize(to: output_device())
+            ap1.pointee.id = id.rawValue
+            ap1.pointee.type = OUTPUT_TYPE_RAOP
+            let canonical = outputs_device_add(ap1, false)!
+            canonical.pointee.advertised = 1
+            canonical.pointee.state = OUTPUT_STATE_STOPPED
+            // Real memory: the timeout cleanup writes the callback id into a
+            // non-nil session.
+            let session = UnsafeMutableRawPointer.allocate(byteCount: 4096, alignment: 16)
+            session.initializeMemory(as: UInt8.self, repeating: 0, count: 4096)
+            defer {
+                outputs_device_get(id.rawValue)?.pointee.session = nil
+                session.deallocate()
+            }
+
+            let count = IssueCount()
+            let engine = AirPlayEngine()
+            // The start promises a completion that never arrives. The stop
+            // promises none, so it resolves at once.
+            await engine.enterHeadlessTestMode(issue: { _, _ in
+                count.value += 1
+                return count.value == 1 ? 1 : 0
+            })
+            await engine.registerKnownOutputForTest(id)
+
+            async let start: Void = engine.addOutput(id)
+            await SuiteWait.until("the start is issued") {
+                engine.waiterIsArmedForTest(callbackId: 0)
+            }
+            // An actor call runs only after the start's body (arm, issue) has finished.
+            #expect(await engine.hasArmedWaiterForTest(callbackId: 0))
+            outputs_device_get(id.rawValue)?.pointee.session = session // the start's session, still connecting
+            #expect(engine.expireOpTimeoutForTest(callbackId: 0))
+            do {
+                try await start
+                Issue.record("the start was expected to time out")
+            } catch AirPlayEngineError.opTimedOut {}
+            #expect(outputs_device_get(id.rawValue)?.pointee.state == OUTPUT_STATE_STOPPED)
+            #expect(count.value == 1)
+
+            try await engine.removeOutput(id)
+
+            #expect(count.value == 2, "the host's stop must reach the session the start left")
+            #expect(await engine.stateOf(id) == .stopped)
+        }
+
         /// Two overlapping binds on one output: the first holds the per-output
         /// gate while its session is being created, so the second must wait at
         /// the gate BEFORE it reads the idempotency state or writes

@@ -394,6 +394,8 @@ shm_update_cb(int fd, short what, void *arg)
   struct airptp_daemon *daemon = arg;
 
   daemon->info->ts = time(NULL);
+  // [AirPlayEngine vendored change 2026-12-28] Proof that this event loop still runs.
+  atomic_fetch_add(&daemon->loop_ticks, 1);
 
   // Re-publish on the heartbeat so the active count decays as peers age past
   // AIRPTP_STALE_SECS even when no peer add/del arrives to trigger it.

@@ -57,10 +57,11 @@
 //     thread wedged (stopped servicing 319/320 entirely) while still holding
 //     the ports bound, for over an hour, and idle exit never fired because
 //     nothing was left running the code that watches for it. An independent
-//     dispatch timer checks a heartbeat the service loop updates every
-//     iteration; if it goes stale, the timer hard-exits non-zero so launchd
-//     starts a fresh copy instead of the wedged one squatting the ports
-//     forever.
+//     dispatch timer checks a heartbeat the service loop refreshes only
+//     while the PTP thread's 5 s tick keeps advancing, so a stuck service
+//     loop and a stuck or exited PTP thread both let it go stale. The timer
+//     then hard-exits non-zero so launchd starts a fresh copy instead of the
+//     wedged one squatting the ports forever.
 //   - Release verb: a peer connection may send a dictionary with
 //     {"release": true} to trigger the same clean exit immediately, so a
 //     seamless handoff can free 319/320 in ~1s instead of waiting out the
@@ -361,15 +362,14 @@ ptp_helper_env_long(const char *name, long fallback)
 // trusting the service loop to notice its own death, an unrelated dispatch
 // timer checks whether the loop keeps proving forward progress at all.
 //
-// ptp_helper_heartbeat() is called once per iteration, at the top of the
-// while loop in ptp_helper_wait_until_idle_or_signal() - so a fresh
-// timestamp means the PREVIOUS iteration ran to completion, including its
-// call into airptp_peer_active_count() (the one call in that loop touching
-// the same peer-table state the wedged PTP thread was manipulating, and so
-// the most likely place a lock inversion would hang it). A normal quiet
-// period - empty peer table, loop ticking on its ~1s poll - refreshes the
-// heartbeat every iteration and never trips the watchdog; only a loop that
-// stops reaching its own top does.
+// ptp_helper_heartbeat() is called at the top of each iteration of the while
+// loop in ptp_helper_wait_until_idle_or_signal(), but only while
+// airptp_daemon_loop_ticks() has advanced within the last 10 polls - so a
+// fresh timestamp means both the service loop and the PTP thread are making
+// progress. The tick comes from the PTP thread's 5 s shm timer, which runs
+// with zero peers too, so a normal quiet period never trips the watchdog.
+// The limit is counted in polls, not seconds, so sleep or a wall-clock step
+// does not count as missed ticks.
 //
 // A trip is a genuine internal failure (see the EXIT-CODE CONTRACT at the
 // top of this file): hard-exit non-zero, via _exit() rather than a normal
@@ -377,7 +377,9 @@ ptp_helper_env_long(const char *name, long fallback)
 // demand-starts a fresh copy. Deliberately skips airptp_end(hdl)'s normal
 // teardown - if the service loop is wedged, whatever state daemon_start()
 // left behind cannot be trusted to unwind cleanly either, and a watchdog
-// that can itself hang defeats the point of having one.
+// that can itself hang defeats the point of having one. The trip is logged
+// to the unified log only, because the wedged thread can be holding stderr's
+// stream lock.
 static _Atomic time_t ptp_helper_last_heartbeat;
 
 static void
@@ -419,10 +421,9 @@ ptp_helper_watchdog_start(void)
     if (stale_for < threshold_secs)
       return;
 
-    ptp_helper_logmsg("ptp-helper: watchdog - service loop has not proven progress for %lds (threshold %lds) - "
+    ptp_helper_os_log("ptp-helper: watchdog - service loop has not proven progress for %lds (threshold %lds) - "
                        "it is wedged, hard-exiting so launchd starts a fresh copy",
                        (long)stale_for, threshold_secs);
-    fflush(stderr);
     _exit(1);
   });
   dispatch_resume(ptp_helper_watchdog_timer);
@@ -655,11 +656,18 @@ ptp_helper_wait_until_idle_or_signal(struct airptp_handle *hdl)
   time_t started = time(NULL);
   time_t idle_since = 0;
   bool saw_peer = false;
+  unsigned int ticks, last_ticks = 0;
+  int polls_without_tick = 0;
   int count;
 
   while (ptp_helper_should_run)
   {
-    ptp_helper_heartbeat(); // Dead-man's watchdog: proves this iteration started.
+    // The PTP thread ticks every 5 s; without a tick for 10 polls, let the heartbeat go stale.
+    ticks = airptp_daemon_loop_ticks(hdl);
+    polls_without_tick = (ticks != last_ticks) ? 0 : polls_without_tick + 1;
+    last_ticks = ticks;
+    if (polls_without_tick <= 10)
+      ptp_helper_heartbeat(); // Dead-man's watchdog: proves this iteration started.
 
     ptp_helper_sleep_ms(1000);
     if (!ptp_helper_should_run)

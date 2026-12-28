@@ -135,10 +135,7 @@ final class PTPHelperLifecycleTests {
     /// the idle+grace window below still lets idle exit fire first; if the
     /// watchdog's heartbeat were somehow not kept fresh by a live (not
     /// wedged) service loop, this would hard-exit 1 instead of idle-exiting
-    /// 0. Actually inducing a genuine wedge to prove the watchdog fires isn't
-    /// expressible here: the PTP master loop that could wedge lives inside
-    /// vendored libairptp on its own thread, out of an unprivileged test's
-    /// reach without a test-only hook into the root-daemon binary.
+    /// 0.
     @Test func watchdogDoesNotMisfireDuringNormalIdleOperation() throws {
         guard let binary = ptpHelperBinaryURL else {
             Issue.record("ptp-helper binary not found next to the test bundle; set AUDIOUT_PTP_HELPER_BINARY to point at it")
@@ -150,6 +147,82 @@ final class PTPHelperLifecycleTests {
 
         let status = run.waitForExit(timeout: 15)
         #expect(status == 0, "helper should have idle-exited with status 0 (not a watchdog hard-exit 1), got \(String(describing: status)):\n\(run.log)")
+    }
+
+    /// (iv) The watchdog's positive case: a wedged PTP thread with a published
+    /// peer count above 0 must end in a hard exit 1. The PTP thread logs every
+    /// packet to stderr, so a full, unread stderr pipe blocks it inside a log
+    /// write. "Added peer id" is logged after the count is published, so
+    /// filling the pipe once that line shows up leaves the count stuck at 1
+    /// and idle exit unable to fire.
+    // Turns red if the service loop goes back to refreshing the heartbeat on
+    // every poll regardless of the PTP thread's tick, or if the watchdog's trip
+    // path writes to stderr before `_exit`.
+    @Test func watchdogHardExitsWhenThePTPThreadWedgesWithAnActivePeer() async throws {
+        guard let binary = ptpHelperBinaryURL else {
+            Issue.record("ptp-helper binary not found next to the test bundle; set AUDIOUT_PTP_HELPER_BINARY to point at it")
+            return
+        }
+
+        // Closed only after `cleanUp()` below: a closed read end would kill
+        // the helper with SIGPIPE.
+        let pipe = Pipe()
+        defer {
+            try? pipe.fileHandleForWriting.close()
+            try? pipe.fileHandleForReading.close()
+        }
+        // The watchdog's `_exit` skips libairptp's own shm_unlink, and the dead
+        // helper's record stays findable for 15 s after its last stamp.
+        defer { _ = shm_unlink(ptpLifecycleShmName) }
+        let readFD = pipe.fileHandleForReading.fileDescriptor
+        let readFlags = fcntl(readFD, F_GETFL)
+        _ = fcntl(readFD, F_SETFL, readFlags | O_NONBLOCK)
+
+        // The write FileHandle, not the Pipe: Process closes its copy of a
+        // Pipe's write end, and the fill below needs that end open.
+        let run = try HelperRun(
+            binary: binary, idleSecs: 2, graceSecs: 30, watchdogSecs: 3,
+            standardError: pipe.fileHandleForWriting)
+        defer { run.cleanUp() }
+
+        ptpLifecycleShmName.withCString { ptp_test_shm_name_override($0) }
+
+        guard let clientHdl = findHelperDaemon(within: 6) else {
+            Issue.record("the helper never published a findable clock record")
+            return
+        }
+        defer { ptp_test_end(clientHdl) }
+
+        var peerID: UInt32 = 0
+        let addRet = "127.0.0.1".withCString { ptp_test_peer_add(&peerID, $0, clientHdl) }
+        #expect(addRet == 0, "airptp_peer_add() over loopback failed: \(String(cString: ptp_test_errmsg_get()))")
+
+        var helperStderr = ""
+        await SuiteWait.until("the helper to log the added peer") {
+            var chunk = [UInt8](repeating: 0, count: 4096)
+            while true {
+                let count = read(readFD, &chunk, chunk.count)
+                guard count > 0 else { break }
+                helperStderr += String(decoding: chunk[..<count], as: UTF8.self)
+            }
+            return helperStderr.contains("Added peer id")
+        }
+        guard helperStderr.contains("Added peer id") else { return }
+
+        // O_NONBLOCK lives on the open file description the helper's stderr
+        // shares, so it must come off again: the helper's next write has to
+        // block, not fail.
+        let writeFD = pipe.fileHandleForWriting.fileDescriptor
+        let writeFlags = fcntl(writeFD, F_GETFL)
+        _ = fcntl(writeFD, F_SETFL, writeFlags | O_NONBLOCK)
+        var byte = UInt8(ascii: "x")
+        while write(writeFD, &byte, 1) == 1 {}
+        let fillErrno = errno
+        _ = fcntl(writeFD, F_SETFL, writeFlags)
+        #expect(fillErrno == EAGAIN, "the stderr pipe should have filled up, got errno \(fillErrno)")
+
+        let status = run.waitForExit(timeout: 60)
+        #expect(status == 1, "the watchdog should have hard-exited the wedged helper with status 1, got \(String(describing: status)):\n\(helperStderr)")
     }
 
     /// Polls `airptp_daemon_find()` until the subprocess has published its
@@ -210,8 +283,13 @@ final class HelperRun {
     /// message.
     /// `watchdogSecs` is nil by default (AUDIOUT_PTP_WATCHDOG_SECS unset,
     /// so main.c's own default applies) - only PTPHelperLifecycleTests'
-    /// T9a watchdog test needs to turn the threshold down to test scale.
-    init(binary: URL, idleSecs: Int, graceSecs: Int, watchdogSecs: Int? = nil) throws {
+    /// watchdog tests need to turn the threshold down to test scale.
+    /// A caller-supplied `standardError` replaces the log file, and `log` is
+    /// then empty.
+    init(
+        binary: URL, idleSecs: Int, graceSecs: Int, watchdogSecs: Int? = nil,
+        standardError: FileHandle? = nil
+    ) throws {
         logURL = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("ptp-helper-lifecycle-\(UUID().uuidString).log")
         FileManager.default.createFile(atPath: logURL.path, contents: nil)
@@ -234,7 +312,7 @@ final class HelperRun {
         }
         process.environment = environment
         process.standardOutput = FileHandle.nullDevice
-        process.standardError = try FileHandle(forWritingTo: logURL)
+        process.standardError = try standardError ?? FileHandle(forWritingTo: logURL)
         let status = status, exited = exited
         process.terminationHandler = { p in
             status.withLock { $0 = p.terminationStatus }

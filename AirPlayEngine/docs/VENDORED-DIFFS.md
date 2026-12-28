@@ -32,7 +32,9 @@ name (`b961398e`). The stream-cap raise the 2026-09-17 review listed as
 missing is not missing: it is Entry 2, item 8. Entry 11 (2026-11-17) is the
 HomePod OS 27 change: SETPEERSX, the shared timing peer record and the
 srcvers gate for PTP. Entries 12-14 (2026-11-17) port upstream OwnTone,
-libairptp and pair_ap fixes found by the upstream drift audit.
+libairptp and pair_ap fixes found by the upstream drift audit. Entry 15
+(2026-12-28) adds the libairptp daemon-thread tick counter the `ptp-helper`
+watchdog reads.
 **Total vendored files touched: 18** (`sender/airplay.c`,
 `evrtsp/evrtsp.h`, `evrtsp/rtsp.c`, `sender/airplay_events.c`, `sender/airplay_events.h`, `sender/raop.c`,
 `pair_ap/pair_fruit.c`, `pair_ap/pair_homekit.c`, `pair_ap/pair.c`,
@@ -1197,6 +1199,94 @@ the "Total vendored diffs to date" count at the top of this file.
 
 ---
 
+## Entry 15 — `libairptp`: publish a daemon-thread tick counter (`airptp_daemon_loop_ticks()`) (2026-12-28)
+
+- **Files**: `AirPlayEngine/Sources/CAirPlayEngine/libairptp/airptp.h`,
+  `AirPlayEngine/Sources/CAirPlayEngine/libairptp/src/airptp.c`,
+  `AirPlayEngine/Sources/CAirPlayEngine/libairptp/src/airptp_internal.h`,
+  `AirPlayEngine/Sources/CAirPlayEngine/libairptp/src/daemon.c`
+- **License**: MIT (`AirPlayEngine/Sources/CAirPlayEngine/libairptp/LICENSE`)
+- **Rationale**: the `ptp-helper` watchdog needs proof that the PTP thread's
+  event loop still runs. The only place that proof can be produced is inside
+  the vendored `shm_update_cb()` on that thread. `airptp_peer_active_count()`
+  cannot serve, because a healthy daemon's count is constant.
+- **Rejected alternative**: polling `airptp_daemon_find()` from the helper.
+  Its answer is a wall-clock staleness verdict (`ts` against `time(NULL)`),
+  and it costs syscalls every second.
+- **Exact hunks**:
+
+  ```diff
+  diff --git a/AirPlayEngine/Sources/CAirPlayEngine/libairptp/airptp.h b/AirPlayEngine/Sources/CAirPlayEngine/libairptp/airptp.h
+  index c5ec36d..4b3201d 100644
+  --- a/AirPlayEngine/Sources/CAirPlayEngine/libairptp/airptp.h
+  +++ b/AirPlayEngine/Sources/CAirPlayEngine/libairptp/airptp.h
+  @@ -62,6 +62,11 @@ airptp_peer_remove(uint32_t peer_id, struct airptp_handle *hdl);
+   int
+   airptp_peer_active_count(struct airptp_handle *hdl);
+
+  +// [AirPlayEngine vendored change 2026-12-28]
+  +// Advances every 5 s while a shared daemon's event loop is alive.
+  +unsigned int
+  +airptp_daemon_loop_ticks(struct airptp_handle *hdl);
+  +
+   // Frees ressources (incl. stops daemon if relevant)
+   void
+   airptp_end(struct airptp_handle *hdl);
+  diff --git a/AirPlayEngine/Sources/CAirPlayEngine/libairptp/src/airptp.c b/AirPlayEngine/Sources/CAirPlayEngine/libairptp/src/airptp.c
+  index ecb79be..6b4b4ce 100644
+  --- a/AirPlayEngine/Sources/CAirPlayEngine/libairptp/src/airptp.c
+  +++ b/AirPlayEngine/Sources/CAirPlayEngine/libairptp/src/airptp.c
+  @@ -284,6 +284,13 @@ airptp_peer_active_count(struct airptp_handle *hdl)
+     return atomic_load(&hdl->daemon.active_peers_published);
+   }
+
+  +// [AirPlayEngine vendored change 2026-12-28] Lets another thread check that the daemon thread still runs.
+  +unsigned int
+  +airptp_daemon_loop_ticks(struct airptp_handle *hdl)
+  +{
+  +  return atomic_load(&hdl->daemon.loop_ticks);
+  +}
+  +
+   void
+   airptp_end(struct airptp_handle *hdl)
+   {
+  diff --git a/AirPlayEngine/Sources/CAirPlayEngine/libairptp/src/airptp_internal.h b/AirPlayEngine/Sources/CAirPlayEngine/libairptp/src/airptp_internal.h
+  index 8cb8e55..2e83b96 100644
+  --- a/AirPlayEngine/Sources/CAirPlayEngine/libairptp/src/airptp_internal.h
+  +++ b/AirPlayEngine/Sources/CAirPlayEngine/libairptp/src/airptp_internal.h
+  @@ -135,6 +135,10 @@ struct airptp_daemon
+     // are daemon-thread-only; this atomic is the ONLY peer state another
+     // thread may read.
+     _Atomic int active_peers_published;
+  +  // [AirPlayEngine vendored change 2026-12-28] Bumped by the daemon
+  +  // thread on each shm heartbeat; any thread reads it through
+  +  // airptp_daemon_loop_ticks().
+  +  _Atomic unsigned int loop_ticks;
+   };
+
+   struct airptp_handle
+  diff --git a/AirPlayEngine/Sources/CAirPlayEngine/libairptp/src/daemon.c b/AirPlayEngine/Sources/CAirPlayEngine/libairptp/src/daemon.c
+  index 39964fa..b1feb21 100644
+  --- a/AirPlayEngine/Sources/CAirPlayEngine/libairptp/src/daemon.c
+  +++ b/AirPlayEngine/Sources/CAirPlayEngine/libairptp/src/daemon.c
+  @@ -394,6 +394,8 @@ shm_update_cb(int fd, short what, void *arg)
+     struct airptp_daemon *daemon = arg;
+
+     daemon->info->ts = time(NULL);
+  +  // [AirPlayEngine vendored change 2026-12-28] Proof that this event loop still runs.
+  +  atomic_fetch_add(&daemon->loop_ticks, 1);
+
+     // Re-publish on the heartbeat so the active count decays as peers age past
+     // AIRPTP_STALE_SECS even when no peer add/del arrives to trigger it.
+  ```
+- **In-file marker**: `[AirPlayEngine vendored change 2026-12-28]` on every hunk.
+- **Sibling non-vendored changes (listed for context)**:
+  `Sources/ptp-helper/main.c` withholds the watchdog heartbeat after more than
+  10 polls without a tick, and logs a trip to the unified log only. Test:
+  `PTPHelperLifecycleTests.watchdogHardExitsWhenThePTPThreadWedgesWithAnActivePeer`.
+
+---
+
 ## Not a vendored diff — `libairptp/module.modulemap`
 
 `libairptp/module.modulemap` (added in commit `9c082f06`) sits inside a
@@ -1219,7 +1309,7 @@ file is modified by it, so it needs no entry above.
 `airplay.c` (Entries 2, 4, 7, 11, 13, 14), `raop.c` (Entries 3a, 3b, 4, 8, 9),
 `airplay_events.c` (Entries 7, 8, 12, 14),
 `pair_fruit.c` and `pair_homekit.c` (Entries 8, 14), `ptp_msg_handle.c` (Entries 1, 6, 13), and the
-four libairptp files (Entries 5, 10). (Note: the sibling `stream_id`
+four libairptp files (Entries 5, 10, 15). (Note: the sibling `stream_id`
 additions to `shims/outputs.h` and `shims/engine_bridge.h`, and T3's
 `shims/misc.{h,c}` / `shims/conffile.c` / `shims/engine_bridge.h` additions,
 are in `shims/`, which is engine-owned code, NOT the byte-identical vendored

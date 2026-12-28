@@ -579,9 +579,15 @@ public final class GroupController {
     ///   removing the last AirPlay device naturally leaves {L} (non-empty), so the
     ///   floor never fires and needs no special case for that path.
     ///
+    /// `keepingCurrentDevice` skips the auto-swap: the Mixer's Undo passes it
+    /// when the removal it reverses left the Mac selected, so the speaker
+    /// returns beside the Mac. Under `limitsToOneSpeaker` it is ignored and
+    /// the swap still happens, because a two-member result would be refused.
+    ///
     /// No-op (`.ok`) if unknown / already in state.
     @discardableResult
-    public func setDeviceSelected(_ id: String, _ selected: Bool) -> SelectionResult {
+    public func setDeviceSelected(_ id: String, _ selected: Bool,
+                                  keepingCurrentDevice: Bool = false) -> SelectionResult {
         guard let d = device(id) else { return .ok }
         if selected {
             noteUserRequest([id])
@@ -592,7 +598,8 @@ public final class GroupController {
             // already mixed with AirPlay, this guard is false and the Mac stays.
             var next = selectedDeviceIDs
             var autoSwapped = false
-            if !d.isLocalDevice, let local = localDeviceID,
+            if !(keepingCurrentDevice && !limitsToOneSpeaker),
+               !d.isLocalDevice, let local = localDeviceID,
                selectedDeviceIDs == [local] {
                 next.remove(local)
                 autoSwapped = true

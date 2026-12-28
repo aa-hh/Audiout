@@ -174,6 +174,18 @@ import Testing
         popover.test_deviceRow(for: id)?.test_fireCheckboxAction(settingStateTo: false)
     }
 
+    /// The Mac and one connected speaker; the speaker is selected, and the
+    /// Mac beside it when `macSelected`.
+    private func makeLivePopoverWithMac(macSelected: Bool) -> PopoverController {
+        let fleet = [Device(id: "rm-mac", name: "This Mac", kind: .localMac, isLocalDevice: true),
+                     Device(id: "rm-a", name: "Kitchen", kind: .homePod, connectionState: .connected)]
+        let popover = makePopover(fleet: fleet)
+        _ = popover.test_toggleDeviceEnabled(deviceID: "rm-a", on: true)
+        if macSelected { _ = popover.test_toggleDeviceEnabled(deviceID: "rm-mac", on: true) }
+        popover.update(devices: fleet)
+        return popover
+    }
+
     @Test func removingALiveRoomOffersTheUndoAndAnnouncesIt() {
         let (popover, _) = makeLivePopover()
         uncheck(popover, "rm-a")
@@ -206,6 +218,33 @@ import Testing
                 "Undo re-adds through the same membership path a re-check takes")
         #expect(popover.test_removalUndoDeviceID == nil, "and the offer retires with the click")
         #expect(popover.test_deviceRow(for: "rm-a")?.test_removalUndoOffered == false)
+    }
+
+    // Turns red if `deviceRowDidRequestUndoRemoval` stops passing `keepingCurrentDevice`, or `setDeviceSelected` auto-swaps the Mac out despite it.
+    @Test func undoPutsTheSpeakerBackBesideTheMac() {
+        let popover = makeLivePopoverWithMac(macSelected: true)
+        uncheck(popover, "rm-a")
+        #expect(popover.test_removalUndoDeviceID == "rm-a")
+        #expect(popover.test_isSpeakerSelected("rm-mac"))
+
+        popover.test_deviceRow(for: "rm-a")?.test_clickUndoRemoval()
+
+        #expect(popover.test_isSpeakerSelected("rm-a"))
+        #expect(popover.test_isSpeakerSelected("rm-mac"),
+                "the Mac was playing beside the speaker, so Undo leaves it selected")
+    }
+
+    // Turns red if Undo keeps the Mac when the removal itself brought the Mac in (the floor in `setDeviceSelected`).
+    @Test func undoAfterTheFloorStillMovesAudioOffTheMac() {
+        let popover = makeLivePopoverWithMac(macSelected: false)
+        uncheck(popover, "rm-a")
+        #expect(popover.test_isSpeakerSelected("rm-mac"), "the floor put the Mac in")
+
+        popover.test_deviceRow(for: "rm-a")?.test_clickUndoRemoval()
+
+        #expect(popover.test_isSpeakerSelected("rm-a"))
+        #expect(!popover.test_isSpeakerSelected("rm-mac"),
+                "the Mac was not selected before the removal, so Undo swaps it back out")
     }
 
     @Test func theOfferRetiresOnItsTimer() {

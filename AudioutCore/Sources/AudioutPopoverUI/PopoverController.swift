@@ -1593,11 +1593,18 @@ public final class PopoverController: NSObject {
     /// the tail of `rebuild()`, which is the same cycle every open already goes
     /// through — a pill a few hours stale until the next open is the whole
     /// accuracy this needs, and a countdown timer would be a second clock for
-    /// nothing.
+    /// nothing. `applyNoteSlot()` runs it too, so a banner held back by a
+    /// live note goes up when that note clears.
     private func refreshTrialNudge() {
         guard case .active(let daysLeft, _, _)? = trialStateProvider?() else {
             trialDaysLeft = nil
             raisedTrialBanner = nil
+            return
+        }
+        // A live note holds the slot, so the banner stays owed: raised here
+        // it would be reported and spent without being seen.
+        guard !liveNoteHoldsSlot else {
+            trialDaysLeft = daysLeft
             return
         }
         trialDaysLeft = daysLeft
@@ -1650,10 +1657,20 @@ public final class PopoverController: NSObject {
     /// unchanged, only the pinned note appears/disappears/changes.
     func applyNoteSlot() {
         guard isEffectivelyShown else { return }
+        // A live note that just cleared hands the slot to a banner still owed.
+        refreshTrialNudge()
         mountNoteSlot()
         panel.panelContentDidChangeHeight(animated: true)
         // When not shown, the next `rebuildForOpen()` re-applies this from the
         // tail of `rebuild()`.
+    }
+
+    /// Whether one of the four notes that outrank the trial banner is active:
+    /// the first four rungs of `resolvedSystemAirPlayNote`, which must stay in
+    /// step with this.
+    private var liveNoteHoldsSlot: Bool {
+        captureFailureMessage != nil || routingBlockedNeedsDefault
+            || takeoverStatus != nil || systemAirPlayNoteActive
     }
 
     /// What the note slot should currently show, highest precedence first:

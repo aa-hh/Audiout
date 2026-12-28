@@ -4273,6 +4273,79 @@ import AudioutProtocol
                 "the banner is handed straight back")
     }
 
+    /// Sets or clears one of the four notes that outrank the trial banner,
+    /// numbered in precedence order.
+    private func setLiveNote(_ index: Int, on popover: PopoverController, active: Bool) {
+        switch index {
+        case 0: popover.setCaptureFailureMessage(active ? "Audiout lost access to system audio." : nil)
+        case 1: popover.setRoutingBlockedNeedsDefault(active)
+        case 2: popover.setTakeoverStatus(active ? .takingOver : nil)
+        default: popover.setSystemAirPlayNoteActive(active)
+        }
+    }
+
+    /// Turns red if `refreshTrialNudge` loses its `liveNoteHoldsSlot` guard:
+    /// an open under a live note then reports the banner nobody saw, and the
+    /// next open shows only the pill.
+    @Test func aLiveNoteStandingThroughAnOpenLeavesTheBannerOwed() async throws {
+        for note in 0..<4 {
+            let (popover, _, _) = try await makePopover()
+            let raised = wireTrial(popover, daysLeft: 3, owed: .threeDays)
+            setLiveNote(note, on: popover, active: true)
+
+            popover.rebuildForOpen()
+            #expect(raised.banners.isEmpty, "note \(note): no banner is reported behind it")
+
+            popover.surfaceDidHide(closed: true)
+            popover.test_isShownOverride = false
+            setLiveNote(note, on: popover, active: false)
+            #expect(raised.banners.isEmpty, "note \(note): nor while the surface is closed")
+
+            popover.test_isShownOverride = true
+            popover.rebuildForOpen()
+            #expect(popover.test_systemAirPlayNoteText
+                    == PopoverController.trialBannerText(for: .threeDays, price: nil),
+                    "note \(note): the next open shows the banner")
+            #expect(raised.banners == [.threeDays], "note \(note): reported once")
+        }
+    }
+
+    /// Turns red if `applyNoteSlot` stops calling `refreshTrialNudge`: a live
+    /// note clearing while the Mixer is open then leaves the pill in the slot
+    /// and the owed banner unraised.
+    @Test func aLiveNoteClearingMidOpenHandsTheSlotToTheOwedBannerOnce() async throws {
+        let (popover, _, _) = try await makePopover()
+        var daysLeft = 3
+        let raised = Raised()
+        popover.trialStateProvider = {
+            .active(daysLeft: daysLeft,
+                    expiresAt: Date(timeIntervalSinceNow: Double(daysLeft) * 86_400),
+                    registered: true)
+        }
+        popover.trialBannerOwedProvider = { raised.owedNow(daysLeft <= 1 ? .lastDay : .threeDays) }
+        popover.onTrialBannerShown = { raised.append($0) }
+        popover.setSystemAirPlayNoteActive(true)
+
+        popover.rebuildForOpen()
+        #expect(popover.test_systemAirPlayNoteText == PopoverController.systemAirPlayNoteText)
+        #expect(raised.banners.isEmpty, "nothing is reported behind the note")
+
+        // The trial reaches its last day with the note still up.
+        daysLeft = 1
+        popover.setSystemAirPlayNoteActive(false)
+        #expect(popover.test_systemAirPlayNoteText
+                == PopoverController.trialBannerText(for: .lastDay, price: nil),
+                "the banner owed today takes the slot, not the pill")
+        #expect(raised.banners == [.lastDay])
+
+        popover.setSystemAirPlayNoteActive(true)
+        popover.setSystemAirPlayNoteActive(false)
+        #expect(popover.test_systemAirPlayNoteText
+                == PopoverController.trialBannerText(for: .lastDay, price: nil),
+                "the banner comes back under a second note")
+        #expect(raised.banners == [.lastDay], "and is not reported again")
+    }
+
     // MARK: Routing-blocked warning (Wave 3 T-UI)
 
     /// The "Audiout isn't your output device" warning: shows the verbatim copy

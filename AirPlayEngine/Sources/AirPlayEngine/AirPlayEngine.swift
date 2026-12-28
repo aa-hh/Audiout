@@ -944,15 +944,17 @@ public actor AirPlayEngine {
         default: break
         }
 
+        // A start that timed out leaves its session attached and still
+        // connecting on the stream it was started for. A start for that stream
+        // waits for the session (`issueStart`). One for another stream cannot
+        // move it, so it fails the way the first one did.
+        if await hasSession(id), live?.streamId != streamId { throw AirPlayEngineError.opTimedOut }
+
         // T2: bind BEFORE issuing device_start (session_make reads
         // device->stream_id at session-creation time; see the doc comment above).
         await applyStreamIdOnDevice(id: id, streamId: streamId)
 
-        let terminal = try await startOp(id: id, serialize: false) { device, cbId in
-            // Dispatch by the device's backend (output_airplay OR output_raop)
-            // so a RAOP-typed device runs raop_device_start, not the AP2 sender.
-            return outputs_device_start(device, cbId)
-        }
+        let terminal = try await startOp(id: id, serialize: false, issue: Self.issueStart)
 
         knownOutputs[id] = terminal
         switch terminal {
@@ -1133,6 +1135,21 @@ public actor AirPlayEngine {
     static func issueFlush(_ device: UnsafeMutablePointer<output_device>, _ cbId: Int32) -> Int32 {
         guard device.pointee.session != nil else { return 0 }
         return outputs_device_flush(device, cbId)
+    }
+
+    /// The start `bind` issues on the engine thread, extracted so a test can
+    /// call it: `startOp` swaps in `issueOverride` in headless test mode.
+    ///
+    /// A start that timed out leaves its session attached and still connecting
+    /// while the device reads stopped. Both senders' start make a new session
+    /// without looking, and the old session's cleanup then detaches the new
+    /// one. So a start that finds a session waits for that session's result.
+    static func issueStart(_ device: UnsafeMutablePointer<output_device>, _ cbId: Int32) -> Int32 {
+        guard device.pointee.session == nil else {
+            outputs_device_cb_set(device, cbId)
+            return 1
+        }
+        return outputs_device_start(device, cbId)
     }
 
     /// Set the volume on `id`. Maps onto AirPlay's volume model and calls

@@ -749,6 +749,114 @@ extension SerializedEngineState {
             #expect(device?.pointee.held_upgrade != nil)
         }
 
+        /// The defect this turns red: a retry on another stream after a start
+        /// timed out started a second session on top of the one still
+        /// connecting, because `bind` never looked for an attached session.
+        @Test func retryOnAnotherStreamLeavesTheSessionATimedOutStartLeft() async throws {
+            let id = OutputID(rawValue: 0xAABBCC00000B)
+            let ap1 = UnsafeMutablePointer<output_device>.allocate(capacity: 1)
+            ap1.initialize(to: output_device())
+            ap1.pointee.id = id.rawValue
+            ap1.pointee.type = OUTPUT_TYPE_RAOP
+            let canonical = outputs_device_add(ap1, false)!
+            canonical.pointee.advertised = 1
+            canonical.pointee.state = OUTPUT_STATE_STOPPED
+            // Real memory: the timeout cleanup writes the callback id into a
+            // non-nil session.
+            let session = UnsafeMutableRawPointer.allocate(byteCount: 4096, alignment: 16)
+            session.initializeMemory(as: UInt8.self, repeating: 0, count: 4096)
+            defer {
+                outputs_device_get(id.rawValue)?.pointee.session = nil
+                session.deallocate()
+            }
+
+            let count = IssueCount()
+            let engine = AirPlayEngine()
+            // The first start promises a completion that never arrives. A
+            // second one, if wrongly issued, promises none and fails at once.
+            await engine.enterHeadlessTestMode(issue: { _, _ in
+                count.value += 1
+                return count.value == 1 ? 1 : 0
+            })
+            await engine.registerKnownOutputForTest(id)
+
+            async let start: OutputBindResult = engine.addOutput(id, streamId: 3)
+            await SuiteWait.until("the start is issued") {
+                engine.waiterIsArmedForTest(callbackId: 0)
+            }
+            // An actor call runs only after the start's body (arm, issue) has finished.
+            #expect(await engine.hasArmedWaiterForTest(callbackId: 0))
+            outputs_device_get(id.rawValue)?.pointee.session = session // the start's session, still connecting
+            #expect(engine.expireOpTimeoutForTest(callbackId: 0))
+            do {
+                _ = try await start
+                Issue.record("the start was expected to time out")
+            } catch AirPlayEngineError.opTimedOut {}
+
+            do {
+                _ = try await engine.addOutput(id, streamId: 4)
+                Issue.record("a start for another stream was expected to be refused")
+            } catch AirPlayEngineError.opTimedOut {}
+
+            #expect(count.value == 1, "nothing may be started on a speaker that still has a session")
+            let device = outputs_device_get(id.rawValue)
+            #expect(device?.pointee.stream_id == 3, "the session still connecting is on stream 3")
+            #expect(device?.pointee.session == session)
+        }
+
+        /// The defect this turns red: a connected report that arrived as the
+        /// start timed out was wiped by the timeout cleanup, so the speaker
+        /// read stopped with its session attached and every retry timed out.
+        @Test func connectedReportReadyWhenTheStartTimedOutIsKept() async throws {
+            let id = OutputID(rawValue: 0xAABBCC00000C)
+            let ap1 = UnsafeMutablePointer<output_device>.allocate(capacity: 1)
+            ap1.initialize(to: output_device())
+            ap1.pointee.id = id.rawValue
+            ap1.pointee.type = OUTPUT_TYPE_RAOP
+            let canonical = outputs_device_add(ap1, false)!
+            canonical.pointee.advertised = 1
+            canonical.pointee.state = OUTPUT_STATE_STOPPED
+            // Real memory: the timeout cleanup writes the callback id into a
+            // non-nil session.
+            let session = UnsafeMutableRawPointer.allocate(byteCount: 4096, alignment: 16)
+            session.initializeMemory(as: UInt8.self, repeating: 0, count: 4096)
+            defer {
+                outputs_device_get(id.rawValue)?.pointee.session = nil
+                session.deallocate()
+            }
+
+            let count = IssueCount()
+            let engine = AirPlayEngine()
+            // A second start, if wrongly issued, promises no completion and
+            // fails at once.
+            await engine.enterHeadlessTestMode(issue: { _, _ in
+                count.value += 1
+                return count.value == 1 ? 1 : 0
+            })
+            await engine.registerKnownOutputForTest(id)
+
+            async let start: OutputBindResult = engine.addOutput(id, streamId: 3)
+            await SuiteWait.until("the start is issued") {
+                engine.waiterIsArmedForTest(callbackId: 0)
+            }
+            // An actor call runs only after the start's body (arm, issue) has finished.
+            #expect(await engine.hasArmedWaiterForTest(callbackId: 0))
+            outputs_device_get(id.rawValue)?.pointee.session = session
+            // The session reports connected, and the op times out before the
+            // report is delivered.
+            outputs_cb(0, id.rawValue, OUTPUT_STATE_CONNECTED)
+            #expect(engine.expireOpTimeoutForTest(callbackId: 0))
+            do {
+                _ = try await start
+                Issue.record("the start was expected to time out")
+            } catch AirPlayEngineError.opTimedOut {}
+            outputs_cb_deferred_run()
+
+            #expect(outputs_device_get(id.rawValue)?.pointee.state == OUTPUT_STATE_CONNECTED)
+            #expect(try await engine.addOutput(id, streamId: 3) == .alreadyBound(streamId: 3))
+            #expect(count.value == 1, "the retry finds the speaker connected and starts nothing")
+        }
+
         /// The defect this turns red: a speaker the host had stopped once was
         /// never again moved to AirPlay 2 after the host started it again.
         @Test func hostStartAfterAStopLetsAListingRestartAgain() async throws {

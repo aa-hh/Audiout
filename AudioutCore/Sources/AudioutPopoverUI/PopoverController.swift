@@ -2680,12 +2680,12 @@ public final class PopoverController: NSObject {
     /// over the live model, and `reconcileEnergize()` closes it out. Purely
     /// presentational — it never touches membership/connection/routing.
     ///
-    /// **Scope.** The beat is raised on the SELECTED-DEVICES set (the members
-    /// the left rail already runs through), so the clean cases — switching TO
-    /// Selected Devices, or to a group whose members equal the checked set
-    /// (derived identity, §3.4) — light their spine. A switch to a group that
-    /// genuinely DIVERGES from the checked set leaves that rail dormant (§4.7)
-    /// rather than energizing devices that aren't the ones now playing.
+    /// **Scope.** The beat is raised on the target's members that are also in
+    /// the SELECTED-DEVICES set (the rows the left rail already runs through),
+    /// so a group that genuinely DIVERGES from the checked set (§4.7) never
+    /// energizes a row that is not now playing. The Mac is never counted: it
+    /// has no handshake and its snapshot stays `.off`. The settle announcement
+    /// follows the target's own members either way.
     ///
     /// **Reduce Motion** removes the sweep entirely: the pending set stays
     /// empty, so every row renders its resolved model state immediately (the
@@ -2707,8 +2707,9 @@ public final class PopoverController: NSObject {
         }
         // Only members not yet online get the pending beat — a member already
         // `.connecting`/`.connected` shows its real node, no "press-play" drop.
-        energizePendingIDs = Set(controller.selectedDeviceIDs.filter { isPreConnect($0) })
-        energizeActive = !energizePendingIDs.isEmpty
+        let waiting = energizeTargetMemberIDs(controller).filter { isPreConnect($0) }
+        energizePendingIDs = waiting.filter { controller.isSpeakerSelected($0) }
+        energizeActive = !waiting.isEmpty
     }
 
     /// Prune the pending beat off members that have left `.off`, and — once the
@@ -2738,11 +2739,22 @@ public final class PopoverController: NSObject {
         }
     }
 
+    /// The members of the target Main Audio now points at, minus the Mac: it
+    /// has no handshake and its snapshot stays `.off`, so it is never waiting.
+    private func energizeTargetMemberIDs(_ controller: GroupController) -> Set<String> {
+        let ids: Set<String>
+        switch controller.mainOut {
+        case .selectedDevices: ids = controller.selectedDeviceIDs
+        case .group(let id):   ids = Set(controller.groups.first { $0.id == id }?.memberIDs ?? [])
+        }
+        return ids.filter { devicesByID[$0]?.isLocalDevice != true }
+    }
+
     /// The switched target has stopped moving when none of its members is `.off`
     /// or mid-handshake — every member has landed on `.connected` or `.failed`.
     private func energizeTargetSettled() -> Bool {
         guard let controller = groupController else { return true }
-        for id in controller.selectedDeviceIDs {
+        for id in energizeTargetMemberIDs(controller) {
             switch devicesByID[id]?.connectionState {
             case .some(.off), .some(.connecting), .some(.reconnecting), .none:
                 return false
@@ -2758,7 +2770,7 @@ public final class PopoverController: NSObject {
     private func energizeTargetTally() -> (connected: Int, failed: Int) {
         guard let controller = groupController else { return (0, 0) }
         var connected = 0, failed = 0
-        for id in controller.selectedDeviceIDs {
+        for id in energizeTargetMemberIDs(controller) {
             switch devicesByID[id]?.connectionState {
             case .some(.connected): connected += 1
             case .some(.failed):    failed += 1

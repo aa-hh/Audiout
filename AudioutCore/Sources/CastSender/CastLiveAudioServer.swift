@@ -334,6 +334,10 @@ public final class CastLiveAudioServer: @unchecked Sendable {
             // to wait for the send to actually flush, or `cancel()` takes the
             // bytes with it and the client sees an empty response.
             guard method == "GET" else { send(Data(header.utf8), on: connection, thenClose: true); return }
+            // One source, one consumer: the newest GET takes the stream over. An older stream left running drains the same source and adds to the same frame count.
+            for key in Array(timers.keys) where key != ObjectIdentifier(connection) {
+                if let older = connections[key] { drop(older) }
+            }
             send(Data(header.utf8), on: connection)
             sendChunk(wavHeader(), on: connection)
             portLock.withLock { _framesSent = 0 }

@@ -897,6 +897,16 @@ outputs_callback_clear(int callback_id)
    * exhaust the register and outputs_callback_add returns -1 for every op. */
   if (callback_id < 0 || (unsigned int)callback_id >= ARRAY_SIZE(outputs_cb_register))
     return;
+  /* A report already marked ready is a real state transition whose waiter
+   * timed out before the drain ran. Hand it to the state hook, as a report
+   * on a spent id is, so device->state does not fall behind the session. */
+  if (outputs_cb_register[callback_id].ready)
+    {
+      outputs_state_note_enqueue(outputs_cb_register[callback_id].device_id,
+                                 outputs_cb_register[callback_id].state);
+      if (outputs_deferredev)
+        event_active(outputs_deferredev, 0, 0);
+    }
   memset(&outputs_cb_register[callback_id], 0, sizeof(outputs_cb_register[callback_id]));
 }
 

@@ -147,6 +147,9 @@ private let fakeAirplayCbSet: @convention(c) (UnsafeMutablePointer<output_device
 private let fakeRaopCbSet: @convention(c) (UnsafeMutablePointer<output_device>?, Int32) -> Void = { _, _ in
     senderCallLog.record("raop.cb_set")
 }
+private let fakeRaopStart: @convention(c) (UnsafeMutablePointer<output_device>?, Int32) -> Int32 = { _, _ in
+    senderCallLog.record("raop.start"); return 1
+}
 
 // `shims/outputs.c`'s device/callback registry is process-global C state, so
 // this suite nests into the package's one `.serialized` parent (see
@@ -544,6 +547,27 @@ extension SerializedEngineState {
                 #expect(senderCallLog.take().isEmpty)
                 #expect(AirPlayEngine.issueFlush(idle, 5) == 0)
                 #expect(senderCallLog.take().isEmpty)
+            }
+        }
+
+        /// The defect this turns red: a retry after a start timed out called the
+        /// sender's start again, which put a second session on top of the one
+        /// still connecting.
+        @Test func startJoinsTheSessionATimedOutStartLeft() {
+            let leftover = addListing(id: 0xF1A5, type: OUTPUT_TYPE_RAOP)
+            let idle = addListing(id: 0xF1A6, type: OUTPUT_TYPE_RAOP)
+            leftover.pointee.session = UnsafeMutableRawPointer(bitPattern: 0x1)
+            defer { leftover.pointee.session = nil }
+            let savedStart = output_raop.device_start
+            output_raop.device_start = fakeRaopStart
+            defer { output_raop.device_start = savedStart }
+
+            withFakeSenders {
+                #expect(AirPlayEngine.issueStart(leftover, 6) == 1)
+                #expect(senderCallLog.take() == ["raop.cb_set"])
+                // No session: the sender starts one.
+                #expect(AirPlayEngine.issueStart(idle, 7) == 1)
+                #expect(senderCallLog.take() == ["raop.start"])
             }
         }
 

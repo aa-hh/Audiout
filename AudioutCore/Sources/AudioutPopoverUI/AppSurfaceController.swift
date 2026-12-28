@@ -740,7 +740,9 @@ public final class AppSurfaceController {
     private func measureSessionContentSize() -> NSSize {
         let panel = claimedMixerPanel()
         applyChromeTopInset()
-        popoverController.rebuildForOpen()
+        // Only a session that opens ON the Mixer raises its one-time notes
+        // here; `select(.mixer)` raises them when the user gets there.
+        popoverController.rebuildForOpen(raisingNotes: selectedScreen == .mixer)
         // The device list's ceiling, and with it the panel's own maximum height:
         // the LOWER of the list's twelve-row maximum and what this screen leaves.
         // Applied before the measure, so a fleet past the ceiling scrolls inside

@@ -376,6 +376,75 @@ import AppKit
         #expect(meteringStates == [true, false, true], "reshow is a fresh Mixer show")
     }
 
+    /// Turns red if `measureSessionContentSize` stops passing
+    /// `raisingNotes: false` for a session that opens on another screen: the
+    /// trial banner is then reported, and its flag written, with the Mixer
+    /// off screen.
+    @Test func openingOnSettingsLeavesTheTrialBannerOwedUntilTheMixerOpens() {
+        let (surface, popover, _, _) = makeSurface()
+        var reported: [TrialBanner] = []
+        popover.trialStateProvider = {
+            TrialState.active(daysLeft: 3, expiresAt: Date(timeIntervalSinceNow: 3 * 86_400),
+                              registered: true)
+        }
+        popover.trialBannerOwedProvider = { reported.isEmpty ? TrialBanner.threeDays : nil }
+        popover.onTrialBannerShown = { reported.append($0) }
+
+        surface.select(.settings)
+        surface.show(anchorRect: nil)
+        #expect(reported.isEmpty, "opening Settings reports no banner")
+
+        surface.shell.test_isPanelVisibleOverride = true
+        surface.performClose()
+        #expect(reported.isEmpty, "closing from Settings reports none either")
+
+        surface.select(.mixer)
+        surface.show(anchorRect: nil)
+        #expect(reported == [.threeDays], "the next Mixer open reports it once")
+        #expect(popover.test_systemAirPlayNoteText
+                == PopoverController.trialBannerText(for: .threeDays, price: nil))
+    }
+
+    /// Turns red if the measuring rebuild for a session opening on Settings
+    /// raises the thank-you card (`holdsOneTimeNotes` dropped from
+    /// `mountNoteSlot`): it is then announced unseen and a quit marks it shown.
+    @Test func openingOnSettingsNeitherRaisesNorSpendsTheThankYouCard() {
+        let (surface, popover, _, _) = makeSurface()
+        var owed = true
+        popover.thankYouCardOwedProvider = { owed }
+        popover.onThankYouShown = { owed = false }
+
+        surface.select(.settings)
+        surface.show(anchorRect: nil)
+        #expect(!popover.thankYouCardRaised, "the card is not raised behind Settings")
+        #expect(popover.test_lastEnergizeAnnouncement == nil, "and nothing is announced")
+        popover.retireThankYouCardOnHide()
+        #expect(owed, "quitting from Settings leaves the card owed")
+
+        surface.select(.mixer)
+        #expect(popover.test_noteViewIsThankYouCard, "switching to the Mixer raises it")
+        #expect(popover.test_lastEnergizeAnnouncement == ThankYouCardView.headline)
+        #expect(owed, "raising does not spend it")
+        surface.select(.settings)
+        #expect(!owed, "leaving the Mixer with the card up counts as seen")
+    }
+
+    /// Turns red if `refreshSurveyInvite` loses its `holdsOneTimeNotes` guard:
+    /// opening on Settings then reports `survey shown` for an invite nobody saw.
+    @Test func openingOnSettingsLeavesTheSurveyInviteUnraised() {
+        let (surface, popover, _, _) = makeSurface()
+        popover.surveyInviteProvider = { ExpiredTrialSurveyFixture.survey }
+        popover.setUnregisteredNote(.trialEnded)
+
+        surface.select(.settings)
+        surface.show(anchorRect: nil)
+        #expect(popover.raisedSurveyInvite == nil, "no invite is raised behind Settings")
+
+        surface.select(.mixer)
+        #expect(popover.test_systemAirPlayNoteText == PopoverController.surveyInviteText,
+                "switching to the Mixer raises it")
+    }
+
     /// Escape on the Scenes screen steps back a level when the screen can;
     /// with nothing left to pop, the same press closes the surface. Headless,
     /// a panel closes once per show, so each test closes exactly once.

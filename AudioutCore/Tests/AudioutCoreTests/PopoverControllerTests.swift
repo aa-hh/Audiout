@@ -3714,6 +3714,53 @@ import AudioutProtocol
         try await waitForConnectionState(backend, id: "office") { $0 == .connected }
     }
 
+    /// Red if mounting or emptying the note slot removes the fallback banner
+    /// (`setNoteView` matching any `SystemAirPlayNoteBannerView` instead of
+    /// its own view): an open or a rebuild mid-fallback then shows no banner.
+    @Test func theFallbackBannerSurvivesAnOpenAndARebuild() async throws {
+        let (popover, _, _) = try await makePopover()
+        func pinnedTexts() -> [String] {
+            popover.panel.stackView.arrangedSubviews.compactMap {
+                ($0 as? SystemAirPlayNoteBannerView)?.label.stringValue
+            }
+        }
+        popover.setLocalFallbackActive(true)
+
+        popover.test_simulateOpen()
+        #expect(pinnedTexts() == [PopoverController.localFallbackBannerText],
+                "the banner is mounted after an open")
+        popover.rebuild()
+        #expect(pinnedTexts() == [PopoverController.localFallbackBannerText],
+                "and after a rebuild while the popover is open")
+        #expect(popover.test_bannerHasActionButton, "Try again is still offered")
+    }
+
+    /// Red if the fallback banner and the note slot stop being tracked as
+    /// separate views (`setBanner` or `setNoteView` matching by class): the
+    /// banner then removes the trial pill when it appears or clears, or the
+    /// pill's re-mount removes the banner.
+    @Test func aNoteSurvivesTheFallbackBannerAppearingAndClearing() async throws {
+        let (popover, _, _) = try await makePopover()
+        func pinnedTexts() -> [String] {
+            popover.panel.stackView.arrangedSubviews.compactMap {
+                ($0 as? SystemAirPlayNoteBannerView)?.label.stringValue
+            }
+        }
+        let banner = PopoverController.localFallbackBannerText
+        let pill = PopoverController.trialPillText(daysLeft: 9)
+        _ = wireTrial(popover, daysLeft: 9)
+        popover.rebuild()
+        #expect(pinnedTexts() == [pill], "precondition: the pill holds the note slot")
+
+        popover.setLocalFallbackActive(true)
+        #expect(pinnedTexts() == [banner, pill], "the banner mounts above the pill and leaves it in place")
+        popover.rebuild()
+        #expect(pinnedTexts() == [banner, pill], "a rebuild keeps both, banner on top")
+        popover.setLocalFallbackActive(false)
+        #expect(pinnedTexts() == [pill], "clearing the banner leaves the pill")
+        #expect(popover.test_systemAirPlayNoteText == pill)
+    }
+
     // MARK: Structural rebuild vs. a live slider drag (STABILITY D4)
 
     /// A rebuild tears out and recreates every row, so one landing mid-drag
@@ -4887,6 +4934,30 @@ extension SerializedSharedState {
             let opened = captured { popover.test_simulateOpen() }
             #expect(opened.names() == ["license:thank_you_shown"])
             #expect(popover.test_noteViewIsThankYouCard)
+        }
+
+        /// Red if emptying the note slot removes the fallback banner instead of
+        /// the card (`setNoteView` matching any `SystemAirPlayNoteBannerView`):
+        /// Close then leaves the card in the stack and takes the banner down.
+        @Test func closingTheCardUnderTheFallbackBannerRemovesTheCardAndKeepsTheBanner() throws {
+            let (popover, _) = makePopover()
+            let owed = Owed()
+            owed.wire(popover)
+            func pinnedTexts() -> [String] {
+                popover.panel.stackView.arrangedSubviews.compactMap {
+                    ($0 as? SystemAirPlayNoteBannerView)?.label.stringValue
+                }
+            }
+            popover.test_simulateOpen()
+            let card = try #require(popover.test_thankYouCard, "precondition: the owed card is up")
+            popover.setLocalFallbackActive(true)
+            #expect(card.superview != nil, "the banner appearing leaves the card mounted")
+
+            card.test_closeButton.performClick(nil)
+            #expect(card.superview == nil, "Close removes the card itself")
+            #expect(!popover.test_noteViewIsThankYouCard)
+            #expect(pinnedTexts() == [PopoverController.localFallbackBannerText],
+                    "the banner is still up after the card closes")
         }
 
         // MARK: Expired-trial survey invite

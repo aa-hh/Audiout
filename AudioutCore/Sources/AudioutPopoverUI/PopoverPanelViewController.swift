@@ -1571,7 +1571,7 @@ final class PopoverPanelViewController: NSViewController, FoldFollowing {
     /// note slot's shape, so the banner is a place the user can DO something
     /// rather than a dead end.
     func setBanner(_ text: String?, action: SystemAirPlayNoteBannerView.Action? = nil) {
-        if let existing = stackView.arrangedSubviews.first(where: { $0 is SystemAirPlayNoteBannerView }) {
+        if let existing = stackView.arrangedSubviews.first(where: { $0 === bannerView }) {
             stackView.removeArrangedSubview(existing)
             existing.removeFromSuperview()
         }
@@ -1605,13 +1605,12 @@ final class PopoverPanelViewController: NSViewController, FoldFollowing {
 
     private weak var systemAirPlayNoteLabel: NSTextField?
 
-    /// Show (or, with `nil`, clear) the "double-path audio" informational note,
-    /// PINNED above every card alongside (never at the same time as — the two
-    /// conditions are mutually exclusive, see `NativeBackend.reconcileCaptureGate`)
-    /// the silence-fallback banner above. Mirrors `setBanner`'s shape exactly,
-    /// keyed on `SystemAirPlayNoteBannerView` instead so the two banners never
-    /// interfere with each other's add/remove. `clearRows()` drops it along with
-    /// the cards, so the host re-applies it at the tail of every `rebuild()`.
+    /// Show (or, with `nil`, clear) the note in the note slot, PINNED above
+    /// every card and directly below the silence-fallback banner when that is
+    /// up. The banner and the slot's occupant are tracked as separate views
+    /// (`bannerView`, `mountedNoteView`), so setting or clearing one never
+    /// removes the other. `clearRows()` drops it along with the cards, so the
+    /// host re-applies it at the tail of every `rebuild()`.
     private weak var systemAirPlayNoteView: SystemAirPlayNoteBannerView?
 
     /// `action`, when non-nil, renders a trailing call-to-action button (T6,
@@ -1645,12 +1644,11 @@ final class PopoverPanelViewController: NSViewController, FoldFollowing {
     /// The view currently in the note slot: a note banner or the thank-you card.
     private weak var mountedNoteView: NSView?
 
-    /// Put `view` in the note slot above every card, replacing whatever was
-    /// there; `nil` empties the slot.
+    /// Put `view` in the note slot above every card, below the fallback
+    /// banner when one is mounted, replacing whatever was in the slot; `nil`
+    /// empties the slot.
     func setNoteView(_ view: NSView?) {
-        if let existing = stackView.arrangedSubviews.first(where: {
-            $0 === mountedNoteView || $0 is SystemAirPlayNoteBannerView
-        }) {
+        if let existing = stackView.arrangedSubviews.first(where: { $0 === mountedNoteView }) {
             stackView.removeArrangedSubview(existing)
             existing.removeFromSuperview()
         }
@@ -1658,7 +1656,8 @@ final class PopoverPanelViewController: NSViewController, FoldFollowing {
         systemAirPlayNoteView = nil
         mountedNoteView = view
         guard let view else { return }
-        stackView.insertArrangedSubview(view, at: 0)
+        let index = stackView.arrangedSubviews.firstIndex(where: { $0 === bannerView }).map { $0 + 1 } ?? 0
+        stackView.insertArrangedSubview(view, at: index)
         NSLayoutConstraint.activate([
             view.leadingAnchor.constraint(equalTo: stackView.leadingAnchor),
             view.trailingAnchor.constraint(equalTo: stackView.trailingAnchor),

@@ -445,6 +445,71 @@ import AppKit
                 "with no edit in flight the ordinary dismiss gesture is untouched")
     }
 
+    /// Turns red if `toggleSyncDrawer` stops committing the open edit before
+    /// it re-points the drawer at another speaker.
+    @Test func movingTheDrawerMidEditCommitsToTheSpeakerBeingEdited() throws {
+        func bt(_ id: String) -> Device {
+            Device(id: id, name: id, kind: .bluetooth,
+                   isAvailable: true, supportsAirPlay2: false, connectionState: .connected)
+        }
+        var written: [(ms: Double, id: String)] = []
+        let popover = PopoverController()
+        popover.test_isShownOverride = true
+        popover.btTrimProvider = { $0 == "bt-a:output" ? 10 : -50 }
+        popover.btTrimIsSetProvider = { _ in true }
+        popover.onSetBTTrim = { ms, id, _ in written.append((ms, id)) }
+        popover.update(devices: [bt("bt-a:output"), bt("bt-b:output")])
+        popover.test_toggleSyncDrawer(deviceID: "bt-a:output")
+        let drawer = try #require(popover.test_syncDrawer)
+
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 620, height: 500),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView?.addSubview(popover.test_panelView)
+        window.contentView?.layoutSubtreeIfNeeded()
+
+        #expect(window.makeFirstResponder(drawer.test_valueField), "the field refused first responder")
+        drawer.test_valueFieldEditor.test_beginEditing()
+        let editor = try #require(drawer.test_valueField.currentEditor() as? NSTextView)
+        editor.insertText("120", replacementRange: editor.selectedRange())
+
+        popover.test_toggleSyncDrawer(deviceID: "bt-b:output")
+
+        #expect(popover.test_expandedSyncDeviceID == "bt-b:output")
+        #expect(written.map(\.id) == ["bt-a:output"],
+                "the typed value belongs to the speaker it was typed under; got \(written.map(\.id))")
+        #expect(written.map(\.ms) == [120])
+        #expect(popover.test_syncDrawer?.test_trimMs == -50,
+                "the speaker the drawer moved to keeps its own value")
+    }
+
+    /// Turns red if `toggleSyncDrawer` commits the open edit on an own-chip
+    /// close too: an untouched "Not set" field would then store 0 ms.
+    @Test func closingTheDrawerWithItsOwnChipDoesNotStoreAnUntouchedValue() throws {
+        var written: [Double] = []
+        let popover = PopoverController()
+        popover.test_isShownOverride = true
+        popover.btTrimProvider = { _ in 0 }
+        popover.btTrimIsSetProvider = { _ in false }
+        popover.onSetBTTrim = { ms, _, _ in written.append(ms) }
+        popover.update(devices: [btDevice()])
+        popover.test_toggleSyncDrawer(deviceID: btDevice().id)
+        let drawer = try #require(popover.test_syncDrawer)
+
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 620, height: 500),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView?.addSubview(popover.test_panelView)
+        window.contentView?.layoutSubtreeIfNeeded()
+
+        #expect(window.makeFirstResponder(drawer.test_valueField), "the field refused first responder")
+        drawer.test_valueFieldEditor.test_beginEditing()
+        #expect(drawer.isEditingValue)
+
+        popover.test_toggleSyncDrawer(deviceID: btDevice().id)
+
+        #expect(popover.test_expandedSyncDeviceID == nil)
+        #expect(written.isEmpty, "nothing was typed, so nothing may be stored; got \(written)")
+    }
+
     @Test func closingIsAllowedWhenNothingIsBeingEdited() {
         let popover = PopoverController()
         popover.test_isShownOverride = true

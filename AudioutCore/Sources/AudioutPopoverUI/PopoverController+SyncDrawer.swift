@@ -20,6 +20,10 @@ extension PopoverController {
     /// Open the drawer under `id`, or close it if it is already the open one.
     /// Either way any OTHER open drawer closes first (D2).
     func toggleSyncDrawer(deviceID id: String, animated: Bool) {
+        // A move commits the open edit while the intent does not yet name the
+        // new speaker: the detach in `reconcileSyncDrawer` commits too, but to
+        // whichever id the intent holds by then.
+        if expandedSyncDeviceID != id { syncDrawer.commitAndEndEditing() }
         let closingThisOne = expandedSyncDeviceID == id
         closeSyncDrawerIntent()
         if !closingThisOne {

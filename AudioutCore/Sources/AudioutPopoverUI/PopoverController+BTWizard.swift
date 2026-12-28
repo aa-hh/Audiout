@@ -396,15 +396,17 @@ extension PopoverController {
         syncDrawer.noteExternalTrimChange(trimMs)
     }
 
-    /// The unsettled screen's "Set it by hand": close the run and hand its best
-    /// guess to the row's SYNC drawer, focused but NOT committed — the drawer
-    /// emits committed gestures only, and a number nobody has agreed to is not
-    /// one.
+    /// "Set it by hand", on the proposal and unsettled screens: close the run
+    /// and hand its value to the row's SYNC drawer, focused but NOT committed —
+    /// the drawer emits committed gestures only, and a number nobody has
+    /// agreed to is not one.
     ///
-    /// The run measured a LATENCY; the drawer edits a TRIM. Their sum is what
-    /// aligns the speaker, so the suggestion is the guess MINUS whatever
-    /// latency is already stored — offering the raw guess would double the
-    /// correction the moment the user pressed Return.
+    /// A Bluetooth run's value is a LATENCY judged with the trim suspended at
+    /// 0; the drawer edits a TRIM on top of the STORED latency, which this exit
+    /// leaves in place. The sink delays by `reference − latency + trim`, so the
+    /// trim that reproduces the run's value is the stored latency MINUS that
+    /// value: negative for a speaker later than its stored figure says. The
+    /// Mac's own run measures its trim directly and hands it over as is.
     private func btWizardSetByHand(deviceID: String, bestGuessValueMs: Double) {
         let measuresLatency = btWizardSession?.measuresLatency ?? false
         finishBTWizard()
@@ -413,7 +415,7 @@ extension PopoverController {
         }
         guard mountedSyncDrawerID == deviceID else { return }
         let suggested = measuresLatency
-            ? bestGuessValueMs - (btMeasuredLatency(for: deviceID) ?? 0)
+            ? (btMeasuredLatency(for: deviceID) ?? 0) - bestGuessValueMs
             : bestGuessValueMs
         let usable = btUsableTrimRange(for: deviceID)
         syncDrawer.beginEditingSuggestedValue(

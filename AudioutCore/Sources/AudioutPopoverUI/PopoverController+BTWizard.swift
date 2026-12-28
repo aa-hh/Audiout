@@ -466,7 +466,10 @@ extension PopoverController {
     private func engageBTWizardReference(_ id: String) {
         guard !wantsAudio(id) else { return }
         btWizardEngagedReferenceID = id
-        groupController?.setDeviceSelected(id, true)
+        // A borrowed reference joins BESIDE the Mac: the checkbox's auto-swap
+        // would drop the run's own target when the Mac is the only selected
+        // speaker.
+        groupController?.setDeviceSelected(id, true, keepingCurrentDevice: true)
     }
 
     /// Put the user's Selected Devices set back. Called from

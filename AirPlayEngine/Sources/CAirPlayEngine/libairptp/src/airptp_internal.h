@@ -135,6 +135,10 @@ struct airptp_daemon
   // are daemon-thread-only; this atomic is the ONLY peer state another
   // thread may read.
   _Atomic int active_peers_published;
+  // [AirPlayEngine vendored change 2026-12-28] Bumped by the daemon
+  // thread on each shm heartbeat; any thread reads it through
+  // airptp_daemon_loop_ticks().
+  _Atomic unsigned int loop_ticks;
 };
 
 struct airptp_handle

@@ -62,6 +62,11 @@ airptp_peer_remove(uint32_t peer_id, struct airptp_handle *hdl);
 int
 airptp_peer_active_count(struct airptp_handle *hdl);
 
+// [AirPlayEngine vendored change 2026-12-28]
+// Advances every 5 s while a shared daemon's event loop is alive.
+unsigned int
+airptp_daemon_loop_ticks(struct airptp_handle *hdl);
+
 // Frees ressources (incl. stops daemon if relevant)
 void
 airptp_end(struct airptp_handle *hdl);

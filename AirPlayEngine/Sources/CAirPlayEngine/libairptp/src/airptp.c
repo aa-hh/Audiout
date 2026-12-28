@@ -284,6 +284,13 @@ airptp_peer_active_count(struct airptp_handle *hdl)
   return atomic_load(&hdl->daemon.active_peers_published);
 }
 
+// [AirPlayEngine vendored change 2026-12-28] Lets another thread check that the daemon thread still runs.
+unsigned int
+airptp_daemon_loop_ticks(struct airptp_handle *hdl)
+{
+  return atomic_load(&hdl->daemon.loop_ticks);
+}
+
 void
 airptp_end(struct airptp_handle *hdl)
 {

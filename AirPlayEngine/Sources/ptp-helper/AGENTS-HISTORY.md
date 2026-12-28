@@ -199,3 +199,4 @@ target). Related test coverage sits elsewhere:
 - `scripts/ptp-helper.plist`, `scripts/ptp-helper-info.plist`,
   `scripts/make-app.sh` — packaging: launchd plist, embedded Info.plist,
   `BUNDLE_ID` substitution.
+2026-12-28: The watchdog heartbeat is refreshed only while `airptp_daemon_loop_ticks()` advanced within the last 10 polls, so a stuck or exited PTP thread trips it too. The trip is logged through os_log only, because a PTP thread stuck in a log write holds stderr's stream lock. Test: `PTPHelperLifecycleTests.watchdogHardExitsWhenThePTPThreadWedgesWithAnActivePeer`.

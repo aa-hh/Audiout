@@ -201,4 +201,31 @@ import AppKit
         wizard?.test_clickButton(titled: BTAlignmentWizardView.stopTitle)
         #expect(recorder.localEnds == [nil], "abandoning restores the stored offset")
     }
+
+    /// Turns red if `engageBTWizardReference` selects the borrowed reference
+    /// without `keepingCurrentDevice: true`: the auto-swap then drops the Mac
+    /// and the run is torn down before its sheet mounts.
+    @Test func theWizardOnTheMacAloneBorrowsAReferenceBesideIt() {
+        let isolation = TestIsolation(owner: "PopoverLocalSyncTrimTests")
+        let (popover, _, _) = makePopover(isolation)
+        _ = popover.test_toggleDeviceEnabled(deviceID: "mac", on: true)
+        #expect(popover.test_isSpeakerSelected("mac"))
+        #expect(!popover.test_isSpeakerSelected("office"))
+
+        popover.startBTAlignmentWizard(deviceID: "mac", door: .menu)
+        let wizard = popover.test_btWizardView()
+        #expect(wizard != nil, "the wizard opens with the Mac as the only selected speaker")
+        #expect(popover.test_btWizardIsOpen())
+        #expect(popover.test_btWizardReferenceID() == "office")
+        #expect(popover.test_btWizardEngagedReferenceID() == "office")
+        #expect(popover.test_isSpeakerSelected("mac"), "the target stays in the mix")
+        #expect(popover.test_isSpeakerSelected("office"), "the reference is borrowed beside it")
+
+        wizard?.test_clickButton(titled: "Start")
+        wizard?.test_clickButton(titled: BTAlignmentWizardView.stopTitle)
+        #expect(!popover.test_btWizardIsOpen())
+        #expect(popover.test_btWizardEngagedReferenceID() == nil)
+        #expect(popover.test_isSpeakerSelected("mac"))
+        #expect(!popover.test_isSpeakerSelected("office"), "the borrowed reference is given back")
+    }
 }

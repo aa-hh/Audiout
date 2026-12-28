@@ -221,6 +221,11 @@ public final class PopoverController: NSObject {
     /// updates, Main Out selection, etc.) leaves the transient state alone.
     private var isRebuildingForOpen = false
 
+    /// True while `rebuildForOpen(raisingNotes: false)` runs: the surface is
+    /// measuring the panel for a session that opens on another screen, so the
+    /// one-time notes (trial banner, survey invite, thank-you card) stay owed.
+    private var holdsOneTimeNotes = false
+
     /// Called when the user taps the takeover status strip's "Open Login
     /// Items…" button (T6, state 1). The app wires this to
     /// `PTPHelperManaging.openSystemSettingsLoginItems()` — the same seam
@@ -1449,7 +1454,8 @@ public final class PopoverController: NSObject {
     /// limit text is displaced. A limit hit or a licence change later in the
     /// open retires it unspent (`limitNoteRaised`, `setUnregisteredNote`).
     private func refreshSurveyInvite() {
-        guard raisedSurveyInvite == nil,
+        guard !holdsOneTimeNotes,
+              raisedSurveyInvite == nil,
               unregisteredNote == .trialEnded,
               !limitNoteRaised,
               isRebuildingForOpen || isEffectivelyShown,
@@ -1513,7 +1519,7 @@ public final class PopoverController: NSObject {
     private func mountNoteSlot() {
         let note = resolvedSystemAirPlayNote
         guard note.text == nil,
-              thankYouCardRaised || ((isRebuildingForOpen || isEffectivelyShown) && thankYouCardOwedProvider?() == true) else {
+              thankYouCardRaised || (!holdsOneTimeNotes && (isRebuildingForOpen || isEffectivelyShown) && thankYouCardOwedProvider?() == true) else {
             panel.setSystemAirPlayNote(note.text, action: note.action,
                                        textAction: note.textAction, severity: note.severity)
             return
@@ -1601,7 +1607,9 @@ public final class PopoverController: NSObject {
             return
         }
         trialDaysLeft = daysLeft
-        guard raisedTrialBanner == nil, let owed = trialBannerOwedProvider?() else { return }
+        guard !holdsOneTimeNotes,
+              raisedTrialBanner == nil,
+              let owed = trialBannerOwedProvider?() else { return }
         raisedTrialBanner = owed
         onTrialBannerShown?(owed)
     }
@@ -1873,7 +1881,13 @@ public final class PopoverController: NSObject {
     /// (`AppSurfaceController`), which must run this open ritual before
     /// putting the panel on screen (hidden means idle, so an open re-ingests
     /// everything that arrived meanwhile).
-    func rebuildForOpen() {
+    ///
+    /// `raisingNotes: false` is the surface measuring the panel while another
+    /// screen opens: the same rebuild, but no one-time note is raised,
+    /// reported or announced. They stay owed until the Mixer is on screen.
+    func rebuildForOpen(raisingNotes: Bool = true) {
+        holdsOneTimeNotes = !raisingNotes
+        defer { holdsOneTimeNotes = false }
         isRebuildingForOpen = true
         transientCollapsed.removeAll()
         limitNoteRaised = false

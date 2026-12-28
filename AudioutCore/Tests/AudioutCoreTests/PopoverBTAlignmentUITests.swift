@@ -700,6 +700,31 @@ import AppKit
                 "…SHOWN, never written — the drawer emits committed gestures only")
     }
 
+    /// A Bluetooth run's value is a latency, which the sink subtracts from the
+    /// delay, and the drawer's trim is added to it — so with nothing stored,
+    /// the trim that stands in for a 200 ms latency is −200.
+    /// Turns red if `btWizardSetByHand` suggests the run's value minus the
+    /// stored latency instead of the stored latency minus the run's value.
+    @Test func setItByHandSuggestsTheTrimThatStandsInForTheRunsLatency() {
+        let (popover, recorder) = makePopover()
+        let wizard = openWizard(popover)
+        wizard?.test_clickButton(titled: "Start")
+        driveWizard(wizard, recorder, targetTitle: "Move 2", referenceTitle: "This Mac",
+                    trueOffsetMs: 200)
+        guard let latencyMs = proposedValue(wizard) else {
+            Issue.record("expected a proposal, got \(String(describing: wizard?.test_screen))")
+            return
+        }
+        #expect(abs(latencyMs - 200) <= 6, "the run heard a late speaker, got \(latencyMs)")
+
+        wizard?.test_clickButton(titled: BTAlignmentWizardView.setByHandTitle)
+        #expect(popover.test_btWizardIsOpen() == false)
+        let drawer = popover.test_syncDrawer
+        #expect(drawer?.test_valueFieldText == "\(Int(-latencyMs))",
+                "a late speaker is offered an EARLIER trim: \(drawer?.test_valueFieldText ?? "-")")
+        #expect(drawer?.test_trimMs == 0, "shown, never written")
+    }
+
     /// The wizard is a SHEET now, so the host cannot close under a live run at
     /// all (AppKit refuses `performClose` while a sheet is attached — the
     /// shell's R7). What surviving-a-hide means is therefore the app-switch

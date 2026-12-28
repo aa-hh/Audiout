@@ -6435,6 +6435,13 @@ public final class NativeBackend: OutputBackend, LatencyConfigurable, MeteringCo
                 self?.stateQueue.sync {
                     if !echoes { self?.expectStaleFailure.remove(id) }
                     if refused { self?.applyLocal(id) { $0.isAvailable = false } }
+                    // A code typed on an already-failed row gets a new failure episode:
+                    // an identical refusal emits no update and the popover ignores a
+                    // `.failed` to `.failed` report, so its code sheet would stay on
+                    // "Connecting…". Leave `.failed` first, as `retryBTOutput` does.
+                    if case .failed = self?.connectionState(of: id) {
+                        self?.setConnectionState(.connecting, for: id)
+                    }
                     self?.enterFailure(id, cause: cause, detail: String(describing: error))
                 }
                 var shared = ["cause": "\(cause)", "reason": Self.failureReason(error)]

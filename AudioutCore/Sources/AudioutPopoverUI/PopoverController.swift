@@ -687,6 +687,9 @@ public final class PopoverController: NSObject {
     /// member again renders no offer (`applySelectionState`).
     var removalUndoDeviceID: String?
     private var removalUndoTimer: Timer?
+    /// Whether the Mac was selected beside the speaker when the offered
+    /// removal was made. Undo then returns the speaker next to the Mac.
+    private var removalUndoKeepsLocal = false
 
     /// How long the live-removal offer stands before it retires itself.
     private static let removalUndoWindow: TimeInterval = 5
@@ -2841,6 +2844,7 @@ public final class PopoverController: NSObject {
         removalUndoTimer?.invalidate()
         removalUndoTimer = nil
         removalUndoDeviceID = nil
+        removalUndoKeepsLocal = false
     }
 
     /// Raise "Play here" on `id` for the same 5 s window.
@@ -3814,14 +3818,23 @@ extension PopoverController: DeviceRowView.Delegate {
     }
 
     public func deviceRow(_ row: DeviceRowView, didToggleEnabled on: Bool, for id: String) {
+        applyMembershipToggle(on, for: id)
+    }
+
+    /// The checkbox's membership edit. `keepingCurrentDevice` is true only
+    /// for an Undo whose removal left the Mac selected.
+    private func applyMembershipToggle(_ on: Bool, for id: String, keepingCurrentDevice: Bool = false) {
         // Read the "was this room live?" facts BEFORE the edit — after it, the
         // removed device is no longer a member and the spine it was feeding may
         // already have gone quiet.
         let wasLiveRemoval = !on && isLiveMainAudioRemoval(id)
+        let localWasSelected = wasLiveRemoval && devicesByID.values.contains {
+            $0.isLocalDevice && groupController?.isSpeakerSelected($0.id) == true
+        }
         // Compose the Selected Devices set (SPEC §9b). Does NOT route unless Main
         // Out targets Selected Devices; the model handles the local-mix block +
         // auto-swap and returns a result we present.
-        let result = groupController?.setDeviceSelected(id, on) ?? .ok
+        let result = groupController?.setDeviceSelected(id, on, keepingCurrentDevice: keepingCurrentDevice) ?? .ok
         var props: [String: String] = [:]
         if let kind = devicesByID[id]?.kind { props["kind"] = kind.rawValue }
         if let reason = result.refusalReason { props["refusal_reason"] = reason }
@@ -3837,6 +3850,7 @@ extension PopoverController: DeviceRowView.Delegate {
         // fresh one. A refused edit changed nothing, so it offers nothing.
         if wasLiveRemoval && result.refusalReason == nil {
             offerRemovalUndo(for: id)
+            removalUndoKeepsLocal = localWasSelected
         } else {
             clearRemovalUndo()
         }
@@ -3887,10 +3901,12 @@ extension PopoverController: DeviceRowView.Delegate {
     /// the checkbox's OWN delegate path, so there is no second re-add
     /// implementation that could diverge from a plain re-check. The membership
     /// change speaks through the existing row plumbing — no extra announcement.
+    /// A removal that left the Mac selected returns the speaker beside it.
     public func deviceRowDidRequestUndoRemoval(_ row: DeviceRowView) {
         let id = row.device.id
+        let keepsLocal = removalUndoKeepsLocal
         clearRemovalUndo()
-        deviceRow(row, didToggleEnabled: true, for: id)
+        applyMembershipToggle(true, for: id, keepingCurrentDevice: keepsLocal)
     }
 
     /// An unavailable row's name click (`DeviceRowView.canRecoverByName`).

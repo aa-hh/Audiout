@@ -380,10 +380,18 @@ ptp_helper_env_long(const char *name, long fallback)
 // that can itself hang defeats the point of having one.
 static _Atomic time_t ptp_helper_last_heartbeat;
 
+// Seconds of awake time. Unlike time(NULL) it stops while the Mac sleeps and
+// ignores wall-clock steps, so neither can make a live loop look stale.
+static time_t
+ptp_helper_awake_secs(void)
+{
+  return (time_t)(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / NSEC_PER_SEC);
+}
+
 static void
 ptp_helper_heartbeat(void)
 {
-  atomic_store_explicit(&ptp_helper_last_heartbeat, time(NULL), memory_order_relaxed);
+  atomic_store_explicit(&ptp_helper_last_heartbeat, ptp_helper_awake_secs(), memory_order_relaxed);
 }
 
 // Held for process lifetime and deliberately never released, same reasoning
@@ -414,7 +422,7 @@ ptp_helper_watchdog_start(void)
                              (uint64_t)check_secs * NSEC_PER_SEC, NSEC_PER_SEC);
   dispatch_source_set_event_handler(ptp_helper_watchdog_timer, ^{
     time_t last = atomic_load_explicit(&ptp_helper_last_heartbeat, memory_order_relaxed);
-    time_t stale_for = time(NULL) - last;
+    time_t stale_for = ptp_helper_awake_secs() - last;
 
     if (stale_for < threshold_secs)
       return;

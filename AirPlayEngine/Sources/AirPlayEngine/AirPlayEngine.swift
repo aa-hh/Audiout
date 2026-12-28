@@ -1794,10 +1794,14 @@ public actor AirPlayEngine {
     /// is safe:
     ///   1. Per-id serialization (B5.1): the next op on this SAME `id` cannot arm
     ///      until the timed-out `startOp` returns and its `defer releaseOp(id)`
-    ///      fires. A DIFFERENT-id op can never take this slot or device meanwhile:
-    ///      the leaked slot stays occupied (cb != NULL) until this clear runs, so
-    ///      `outputs_callback_add`'s first-free scan skips it; and `device_cb_set`
-    ///      only touches THIS timed-out device.
+    ///      fires. A DIFFERENT-id op CAN take this slot before the cleanup runs:
+    ///      the timed-out op's own late report frees the slot in
+    ///      `outputs_cb_deferred_drain`, and a body queued ahead of the cleanup
+    ///      then gets the same id from `outputs_callback_add`. That body arms a
+    ///      waiter under the id, and the timed-out op's waiter is already gone,
+    ///      so the cleanup clears the slot ONLY when no waiter is armed for it.
+    ///      `device_cb_set` only touches THIS timed-out device, whose next op
+    ///      is ordered behind the cleanup by (2) and (3), so it always runs.
     ///   2. Enqueue-before-resume: the `onTimeout` closure calls this (enqueuing
     ///      the cleanup) STRICTLY BEFORE it `cont.resume(throwing: .opTimedOut)`.
     ///      The next same-id op can only arm AFTER that resume propagates (throw ->
@@ -1814,8 +1818,10 @@ public actor AirPlayEngine {
     /// so it completes before `startOp` returns. Regression:
     /// `SlotCleanupOrderingTests` locks facts (1)+(2) via the headless inline path.
     private nonisolated func scheduleSlotCleanup(callbackId: Int32, id: OutputID) {
-        let cleanup: () -> Void = {
-            outputs_callback_clear(callbackId)
+        let cleanup: () -> Void = { [completions = self.completions] in
+            if !completions.hasWaiter(callbackId: callbackId) {
+                outputs_callback_clear(callbackId)
+            }
             if let device = outputs_device_get(id.rawValue) {
                 Self.clearSessionCallback(device)
             }
@@ -1923,6 +1929,13 @@ public actor AirPlayEngine {
     /// fired after the op already resolved would.
     nonisolated func fireOpTimeoutForTest(callbackId: Int32) {
         completions.fireTimeoutForTest(callbackId: callbackId)
+    }
+
+    /// Test-only: run the cleanup of an op on `id` that timed out holding
+    /// `callbackId`, as the engine thread does when it reaches the queued
+    /// cleanup after other work. Headless mode only.
+    nonisolated func runSlotCleanupForTest(callbackId: Int32, id: OutputID) {
+        scheduleSlotCleanup(callbackId: callbackId, id: id)
     }
 
     /// Test-only: map C descriptor -> keyval feed WITHOUT the engine thread, so a

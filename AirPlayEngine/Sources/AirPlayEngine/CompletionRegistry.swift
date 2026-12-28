@@ -176,11 +176,13 @@ final class CompletionRegistry: @unchecked Sendable {
         return true
     }
 
-    /// Test-only: whether a waiter is currently armed for `callbackId`. Lets a
-    /// headless test fire its synthetic completion only AFTER the registry waiter
-    /// exists (not merely after `outputs_callback_add` returned), closing the
-    /// arm-window race where a too-early completion is delivered to an absent
-    /// waiter and silently dropped.
+    /// Whether a waiter is currently armed for `callbackId`. A timed-out op's
+    /// slot cleanup reads it on the engine thread: that op's own waiter is gone
+    /// by then, so an armed one belongs to a later op that took the slot. A
+    /// headless test reads it to fire its synthetic completion only AFTER the
+    /// registry waiter exists (not merely after `outputs_callback_add`
+    /// returned), closing the arm-window race where a too-early completion is
+    /// delivered to an absent waiter and silently dropped.
     func hasWaiter(callbackId: Int32) -> Bool {
         lock.lock(); defer { lock.unlock() }
         return waiters[callbackId] != nil
